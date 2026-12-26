@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>New Year Predictions</title>
+<meta name="description" content="Make predictions with your family now and open them on December 31.">
+<meta property="og:title" content="New Year Predictions">
+<meta property="og:description" content="Write your predictions now. Open them December 31.">
+<meta property="og:image" content="https://timothyhadfield.github.io/new-year-predictions/icon-180.png">
+<meta name="theme-color" content="#0f1115">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Predictions">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="css/app.css?v=2026-12-26.1">
+</head>
+<body>
+<main id="loading" class="center" aria-label="Loading"><div class="spin"></div></main>
+
+<main id="welcome" class="center" hidden>
+  <img src="icon.svg" alt="" width="84" height="84">
+  <h1>New Year Predictions</h1>
+  <p class="soft">Write them now. Open them Dec 31.</p>
+  <div class="stack">
+    <button class="btn main" data-act="google">Continue with Google</button>
+    <button class="btn" data-act="email">Use email</button>
+  </div>
+</main>
+
+<main id="start" class="center" hidden>
+  <div class="stack wide">
+    <label>Your name<input id="myName" maxlength="30" autocomplete="given-name"></label>
+    <form class="panel" id="joinForm">
+      <h2>Join a group</h2>
+      <input id="joinCode" aria-label="Group code" placeholder="6-letter code" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false">
+      <button class="btn main">Join</button>
+    </form>
+    <form class="panel" id="createForm">
+      <h2>Start a group</h2>
+      <input id="groupName" maxlength="40" aria-label="Group name" placeholder="Group name" autocomplete="off">
+      <button class="btn">Start</button>
+    </form>
+    <button class="link" id="startBack" data-act="startBack">Back</button>
+  </div>
+</main>
+
+<div id="group" hidden>
+  <header>
+    <button id="groupBtn" data-act="groups" aria-label="Switch group"><b id="groupTitle"></b><span id="groupSub" class="soft"></span></button>
+    <button id="meBtn" class="round" data-act="account" aria-label="Account"></button>
+  </header>
+  <div id="panes">
+    <section class="pane" data-pane="open" aria-label="General">
+      <h2>General <span class="tag">Everyone sees these</span></h2>
+      <form class="write" id="openForm">
+        <textarea id="openText" rows="2" maxlength="500" aria-label="General prediction"></textarea>
+        <button class="btn main">Add</button>
+      </form>
+      <div class="list" id="openList"></div>
+    </section>
+    <section class="pane" data-pane="sealed" aria-label="About us">
+      <h2>About us <span class="tag" id="sealTag"></span><button class="q" data-act="why" aria-label="Who can see these?">?</button></h2>
+      <form class="write" id="sealedForm">
+        <div class="chips" id="aboutChips" role="group" aria-label="Who is it about?"></div>
+        <textarea id="sealedText" rows="2" maxlength="500" aria-label="Prediction about a member"></textarea>
+        <button class="btn main">Seal</button>
+      </form>
+      <div class="list" id="sealedList"></div>
+    </section>
+    <section class="pane" data-pane="people" aria-label="Group">
+      <h2>Group</h2>
+      <div class="panel invite"><div><span class="soft">Invite code</span><b id="code"></b></div><button class="btn main" data-act="share">Share link</button></div>
+      <div class="list" id="peopleList"></div>
+    </section>
+  </div>
+  <nav aria-label="Sections">
+    <button data-tab="open"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/></svg>General</button>
+    <button data-tab="sealed"><svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>About us</button>
+    <button data-tab="people"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c0-4 3-6 6.500-6s6.500 2 6.500 6M16 5a3.500 3.500 0 0 1 0 6.500M18 14.500c2.300.700 3.500 2.500 3.500 5.500"/></svg>Group</button>
+  </nav>
+</div>
+
+<div id="backdrop" hidden><div id="sheet" role="dialog" aria-modal="true"></div></div>
+<div id="toast" role="status" aria-live="polite" hidden></div>
+<noscript>This page needs JavaScript.</noscript>
+<script type="module" src="js/app.js?v=2026-12-26.1"></script>
+</body>
+</html>

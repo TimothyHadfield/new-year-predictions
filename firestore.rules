@@ -1,0 +1,102 @@
+rules_version = '2';
+
+// groups/{CODE}                the 6-letter invite code IS the id. Knowing it lets you see the name and join.
+// groups/{CODE}/members/{uid}  one per person. Never deleted: the owner sets removed:true.
+// groups/{CODE}/open/{id}      general predictions: every member reads them straight away.
+// groups/{CODE}/sealed/{id}    about another member: ONLY the writer reads them until revealAt, then every member.
+// users/{uid}                  your own list of groups.
+// Dates are fixed when the group is made, so nobody (the owner included) can open sealed ones early.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function text(v, max) { return v is string && v.size() > 0 && v.size() <= max; }
+
+    match /users/{uid} {
+      allow get: if signedIn() && request.auth.uid == uid;
+      allow create, update: if signedIn() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['groups'])
+        && request.resource.data.groups is list && request.resource.data.groups.size() <= 50;
+    }
+
+    match /groups/{code} {
+      function groupData() { return get(/databases/$(database)/documents/groups/$(code)).data; }
+      function memberPath(uid) { return /databases/$(database)/documents/groups/$(code)/members/$(uid); }
+      function isMember() {
+        return signedIn() && exists(memberPath(request.auth.uid)) && get(memberPath(request.auth.uid)).data.removed == false;
+      }
+      function mine() { return isMember() && resource.data.by == request.auth.uid; }
+      function writable() { return request.time < groupData().lockAt; }
+      function opened() { return request.time >= groupData().revealAt; }
+      function onlyText() { return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['text', 'updatedAt']); }
+      function onlyResult() {
+        return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['result', 'updatedAt'])
+          && request.resource.data.result in ['', 'yes', 'no'];
+      }
+      function stamped() { return request.resource.data.updatedAt == request.time; }
+
+      allow get: if signedIn();
+      allow create: if signedIn() && code.matches('^[A-Z2-9]{6}$')
+        && request.resource.data.keys().hasOnly(['name', 'year', 'owner', 'createdAt', 'lockAt', 'revealAt'])
+        && text(request.resource.data.name, 40)
+        && request.resource.data.owner == request.auth.uid
+        && request.resource.data.year is int && request.resource.data.year >= 2026 && request.resource.data.year <= 2100
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.lockAt is timestamp && request.resource.data.lockAt > request.time
+        && request.resource.data.lockAt <= request.resource.data.revealAt
+        && request.resource.data.revealAt == timestamp.date(request.resource.data.year, 12, 31) + duration.value(7, 'h')
+        && existsAfter(memberPath(request.auth.uid));
+      allow update: if isMember() && resource.data.owner == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name'])
+        && text(request.resource.data.name, 40);
+
+      match /members/{uid} {
+        allow get: if signedIn() && (request.auth.uid == uid || isMember());
+        allow list: if isMember();
+        allow create: if signedIn() && request.auth.uid == uid
+          && existsAfter(/databases/$(database)/documents/groups/$(code))
+          && request.resource.data.keys().hasOnly(['name', 'sealed', 'removed', 'joinedAt'])
+          && text(request.resource.data.name, 30)
+          && request.resource.data.sealed == 0
+          && request.resource.data.removed == false
+          && request.resource.data.joinedAt == request.time;
+        allow update: if isMember() && (
+          (request.auth.uid == uid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'sealed'])
+            && text(request.resource.data.name, 30)
+            && request.resource.data.sealed is int && request.resource.data.sealed >= 0)
+          || (request.auth.uid != uid && groupData().owner == request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['removed'])
+            && request.resource.data.removed is bool));
+      }
+
+      match /open/{id} {
+        allow read: if isMember();
+        allow create: if isMember() && writable() && stamped()
+          && request.resource.data.keys().hasOnly(['by', 'text', 'result', 'createdAt', 'updatedAt'])
+          && request.resource.data.by == request.auth.uid
+          && text(request.resource.data.text, 500)
+          && request.resource.data.result == ''
+          && request.resource.data.createdAt == request.time;
+        allow update: if mine() && stamped()
+          && ((writable() && onlyText() && text(request.resource.data.text, 500)) || onlyResult());
+        allow delete: if mine() && writable();
+      }
+
+      match /sealed/{id} {
+        allow read: if isMember() && (resource.data.by == request.auth.uid || opened());
+        allow create: if isMember() && writable() && stamped()
+          && request.resource.data.keys().hasOnly(['by', 'about', 'text', 'result', 'createdAt', 'updatedAt'])
+          && request.resource.data.by == request.auth.uid
+          && request.resource.data.about is string
+          && request.resource.data.about != request.auth.uid
+          && exists(memberPath(request.resource.data.about))
+          && text(request.resource.data.text, 500)
+          && request.resource.data.result == ''
+          && request.resource.data.createdAt == request.time;
+        allow update: if mine() && stamped()
+          && ((writable() && onlyText() && text(request.resource.data.text, 500)) || (opened() && onlyResult()));
+        allow delete: if mine() && writable();
+      }
+    }
+  }
+}

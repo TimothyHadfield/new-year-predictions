@@ -1,0 +1,24 @@
+// node tests/logic.test.mjs
+import assert from 'node:assert/strict';
+import * as L from '../js/logic.js';
+const DEC26 = new Date(2026, 11, 26, 16).getTime();
+assert.equal(L.yearFor(DEC26), 2027);
+assert.equal(L.yearFor(new Date(2027, 0, 2).getTime()), 2027);
+const lock = L.lockFor(DEC26, 2027), open = L.revealFor(2027);
+assert.equal(L.lastDayLabel(lock), 'Jan 7');
+assert.equal(L.dayLabel(open), 'Dec 31');
+assert.equal(L.lockFor(Date.UTC(2027, 2, 1), 2027), Date.UTC(2027, 2, 8), 'late group still gets a week');
+assert.ok(L.lockFor(Date.UTC(2027, 11, 30), 2027) <= open, 'never closes after it opens');
+const g = { lockAt: lock, revealAt: open };
+assert.deepEqual([lock - 1, lock, open - 1, open].map((t) => L.phase(g, t)), ['writing', 'closed', 'closed', 'opened']);
+for (let i = 0; i < 200; i++) assert.equal(L.cleanCode(L.newCode()).length, 6);
+assert.equal(L.cleanCode(' abc 234 '), 'ABC234');
+assert.equal(L.cleanCode('https://x.io/a/?join=abc234'), 'ABC234');
+assert.equal(L.cleanCode('ABC'), '');
+assert.equal(L.esc(`<b>&'"`), '&lt;b&gt;&amp;&#39;&quot;');
+const m = [{ uid: 'a' }, { uid: 'b' }];
+const ps = [{ id: '1', by: 'a', about: 'b', createdAt: 1, result: 'yes' }, { id: '2', by: 'b', about: 'a', createdAt: 2, result: '' }, { id: '3', by: 'a', about: 'b', createdAt: 3, result: 'no' }];
+assert.deepEqual(L.groupByAbout(ps, m).map((x) => [x.uid, x.items.map((p) => p.id)]), [['a', ['2']], ['b', ['3', '1']]]);
+assert.deepEqual(L.score(ps, 'a'), { right: 1, total: 2 });
+assert.deepEqual(L.score(ps, 'b'), { right: 0, total: 0 });
+console.log('logic ok');
