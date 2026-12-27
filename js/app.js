@@ -1,16 +1,20 @@
 // Screens and events. Lists re-render; the writing boxes never do (so the keyboard and typed text stay put).
-import { BUILD } from './version.js?v=2026-12-26.2';
-import * as store from './store.js?v=2026-12-26.2';
-import { esc, cleanCode, cleanText, phase, dayLabel, lastDayLabel, daysLeft, newestFirst, groupByAbout, score } from './logic.js?v=2026-12-26.2';
+import { BUILD } from './version.js?v=2026-12-26.3';
+import * as store from './store.js?v=2026-12-26.3';
+import {
+  esc, cleanCode, cleanText, phase, dayLabel, lastDayLabel, daysLeft, groupByAbout, CATS, catOf, guessCat, parseList, tally, outcome, ratingOf, standings, recap, arrange,
+  STARTERS, RATER, agreeOpen, truthOpen, vague,
+} from './logic.js?v=2026-12-26.3';
 
 const $ = (id) => document.getElementById(id);
 const ls = {
   get(k) { try { return localStorage.getItem('nyp:v1:' + k) || ''; } catch { return ''; } },
   set(k, v) { try { v ? localStorage.setItem('nyp:v1:' + k, v) : localStorage.removeItem('nyp:v1:' + k); } catch { /* storage blocked */ } },
 };
-const S = { user: null, leaving: false, denied: new Set(), codes: null, code: '', starting: false, tab: 'open', about: '', group: null, members: null, open: null, sealed: null };
+const NONE = { group: null, members: null, open: null, sealed: null, votes: [], ratings: [] };
+const S = { user: null, leaving: false, guest: false, denied: new Set(), codes: null, code: '', starting: false, tab: 'open', about: '', catPicked: false, pub: null, pubCat: '', ...NONE };
 let stopGroups = null, watching = null;
-const SCREENS = ['loading', 'welcome', 'start', 'group'];
+const SCREENS = ['loading', 'welcome', 'guest', 'start', 'group'];
 const draftKey = (kind, code) => `draft:${S.user.uid}:${kind}:${code}`; // per person: families share devices
 
 /* An invite link (?join=CODE) survives signing in. */
@@ -27,6 +31,7 @@ let sheetFrom = null;
 const behind = (off) => { for (const s of SCREENS) $(s).inert = off; };
 function sheet(html, label) {
   const el = $('sheet');
+  $('toast').hidden = true; // it would cover the sheet
   if ($('backdrop').hidden) sheetFrom = document.activeElement;
   el.innerHTML = html; el.scrollTop = 0; el.setAttribute('aria-label', label || el.querySelector('h2')?.textContent || '');
   $('backdrop').hidden = false; behind(true); el.focus({ preventScroll: true });
@@ -47,7 +52,7 @@ function showLost() {
 const person = (uid) => S.members?.find((m) => m.uid === uid);
 const nameOf = (uid) => (uid === S.user.uid ? 'You' : person(uid)?.name || 'Someone');
 const active = () => (S.members || []).filter((m) => !m.removed);
-const others = () => active().filter((m) => m.uid !== S.user.uid);
+const others = () => active().filter((m) => m.uid !== S.user.uid && m.uid !== RATER);
 const now = () => phase(S.group, Date.now());
 const firstName = () => cleanText((S.user?.displayName || '').split(' ')[0], 30);
 
@@ -71,9 +76,11 @@ async function busy(btn, job) { if (btn.disabled) return; btn.disabled = true; t
 
 /* ---- which screen ---- */
 function show() {
-  const id = S.user === null || S.leaving ? 'loading' : !S.user ? 'welcome' : !S.codes ? 'loading'
+  const id = S.user === null || S.leaving ? 'loading' : !S.user ? (S.guest ? 'guest' : 'welcome') : !S.codes ? 'loading'
     : (S.starting || !S.codes.length) ? 'start' : (S.group && S.members ? 'group' : 'loading');
   for (const s of SCREENS) $(s).hidden = s !== id;
+  const home = id === 'guest' ? $('guest') : $('panes'); // one public list, shown in either place
+  if ($('publicPane').parentNode !== home) home.append($('publicPane'));
   if (id === 'start') {
     if (!$('myName').value) $('myName').value = firstName();
     if (!$('joinCode').value && ls.get('invite')) $('joinCode').value = ls.get('invite');
@@ -85,9 +92,9 @@ function show() {
 function clearLists() { for (const id of ['openList', 'sealedList', 'peopleList', 'aboutChips']) { $(id).innerHTML = ''; delete $(id).dataset.html; } }
 function reset() {
   stopGroups?.(); watching?.stop(); stopGroups = watching = null;
-  clearLists(); lost = [];
+  clearLists(); lost = []; pasted = []; pastedRaw = '';
   for (const id of ['openText', 'sealedText', 'myName', 'groupName', 'joinCode']) $(id).value = '';
-  Object.assign(S, { denied: new Set(), codes: null, code: '', starting: false, about: '', group: null, members: null, open: null, sealed: null });
+  Object.assign(S, { denied: new Set(), codes: null, code: '', starting: false, about: '', catPicked: false, guest: false, ...NONE });
 }
 
 store.onUser((u) => {
@@ -116,7 +123,7 @@ function drop(code) {
   watching?.stop(); watching = null;
   S.denied.add(code); S.codes = (S.codes || []).filter((c) => c !== code);
   if (ls.get('last') === code) ls.set('last', '');
-  Object.assign(S, { code: '', about: '', group: null, members: null, open: null, sealed: null });
+  Object.assign(S, { code: '', about: '', ...NONE });
   clearLists(); closeSheet();
   if (S.codes.length) enterAny(); else { S.starting = true; show(); }
   toast('You can’t open that group.');
@@ -125,9 +132,9 @@ function drop(code) {
 function enter(code) {
   watching?.stop();
   clearLists();
-  Object.assign(S, { code, about: '', group: null, members: null, open: null, sealed: null });
+  Object.assign(S, { code, about: '', catPicked: false, ...NONE });
   ls.set('last', code);
-  $('openText').value = ls.get(draftKey('open', code));
+  $('openText').value = ls.get(draftKey('open', code)); showCat();
   $('sealedText').value = ls.get(draftKey('sealed', code));
   watching = store.watchGroup(S.user.uid, code, (part, value) => {
     if (S.code !== code) return;
@@ -146,15 +153,39 @@ function enter(code) {
 function setTab(tab) {
   S.tab = tab;
   document.querySelectorAll('.pane').forEach((p) => p.classList.toggle('on', p.dataset.pane === tab));
-  document.querySelectorAll('nav button').forEach((b) => (b.dataset.tab === tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current')));
+  $('panes').classList.toggle('public', tab === 'public');
+  document.querySelectorAll('nav button, #views button').forEach((b) => (b.dataset.tab === tab || (b.dataset.tab === 'open' && tab !== 'public' && b.parentNode.id === 'views') ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current')));
+  if (tab === 'public') loadPublic();
 }
 
-const mark = (p) => (p.result ? `<span class="${p.result === 'yes' ? 'yes' : 'no'}">${p.result === 'yes' ? 'Came true' : 'Didn’t'}</span>` : '');
+const RESULT = { yes: '<span class="yes">Came true</span>', no: '<span class="no">Didn’t</span>', '': '' };
+const said = (t, yes, no) => [t.yes && `${t.yes} ${yes}`, t.no && `${t.no} ${no}`].filter(Boolean).join(' · ');
+const myVote = (id) => S.votes.find((v) => v.pred === id && v.by === S.user.uid) || { agree: '', truth: '' };
 function row(p, kind) {
-  const body = `<span class="who"><span>${esc(nameOf(p.by))}</span>${mark(p)}</span>${esc(p.text)}`;
-  return p.by === S.user.uid ? `<button class="row" data-act="edit" data-kind="${kind}" data-id="${esc(p.id)}">${body}</button>` : `<div class="row">${body}</div>`;
+  const mine = p.by === S.user.uid, at = Date.now(), r = ratingOf(S.ratings, p), t = tally(S.votes, p.id, 'agree');
+  const right = [r && `<span>${r.pct}% likely</span>`, RESULT[outcome(S.votes, p.id)]].filter(Boolean).join(' · ');
+  const body = `<span class="who"><span>${esc(nameOf(p.by))}${kind === 'open' ? ` · ${CATS[catOf(p)]}` : ''}</span><span>${right}</span></span>${esc(p.text)}`
+    + (mine && r?.tip && now() === 'writing' ? `<span class="tip">Claude: ${esc(r.tip)}</span>` : '');
+  const tap = mine || truthOpen(S.group, at, kind);
+  const pick = (v, label) => `<button data-act="agree" data-id="${esc(p.id)}" data-v="${v}" aria-pressed="${myVote(p.id).agree === v}">${label}${t[v] ? ` <b>${t[v]}</b>` : ''}</button>`;
+  const votes = kind !== 'open' ? '' : !mine && agreeOpen(S.group, at) ? `<div class="votes">${pick('yes', 'Agree')}${pick('no', 'No way')}</div>`
+    : t.yes + t.no ? `<div class="votes">${said(t, 'agree', 'no way')}</div>` : '';
+  return `<div class="row">${tap ? `<button class="say" data-act="edit" data-kind="${kind}" data-id="${esc(p.id)}">${body}</button>` : `<div class="say">${body}</div>`}${votes}</div>`;
 }
-function fill(id, html) { const el = $(id); if (el.dataset.html === html) return; const y = el.scrollTop; el.innerHTML = html; el.dataset.html = html; el.scrollTop = y; }
+// Only the rows that changed are replaced: Safari drops a tap if what's under the finger is swapped mid-tap.
+function fill(id, html) {
+  const box = $(id);
+  if (box.dataset.html === html) return;
+  box.dataset.html = html;
+  const t = document.createElement('template'), old = new Map(), had = box.contains(document.activeElement) ? { ...document.activeElement.dataset } : null;
+  t.innerHTML = html;
+  const fresh = [...t.content.children].map((e) => [e.outerHTML, e]);
+  for (const e of box.children) old.set(e.was, [...(old.get(e.was) || []), e]);
+  const next = fresh.map(([was, e]) => { const keep = old.get(was)?.shift(); if (!keep) e.was = was; return keep || e; });
+  old.forEach((left) => left.forEach((e) => e.remove()));
+  next.forEach((e, i) => { if (box.children[i] !== e) box.insertBefore(e, box.children[i] || null); });
+  if (had?.act && !box.contains(document.activeElement)) [...box.querySelectorAll(`[data-act="${had.act}"]`)].find((b) => b.dataset.id === had.id && b.dataset.v === had.v)?.focus({ preventScroll: true });
+}
 
 // Updated in place, so a tapped name keeps the focus.
 function chips(list) {
@@ -188,18 +219,48 @@ function render() {
   $('sealedText').placeholder = S.about ? `In ${g.year}, ${nameOf(S.about)} will…` : 'Pick a person first';
   chips(list);
 
-  if (S.open) fill('openList', newestFirst(S.open).map((p) => row(p, 'open')).join('') || '<p class="empty">No predictions yet.</p>');
+  if (S.open) {
+    fill('openList', arrange(S.open, $('sort').value, { nameOf, ratings: S.ratings }).map((x) => (x.head ? `<h3>${esc(x.head)}</h3>` : '') + x.items.map((p) => row(p, 'open')).join('')).join('')
+      || '<p class="empty">No predictions yet.</p>');
+  }
   if (S.sealed) {
     fill('sealedList', groupByAbout(S.sealed, S.members).map((x) => `<h3>${esc(nameOf(x.uid))}</h3>${x.items.map((p) => row(p, 'sealed')).join('')}`).join('')
       || `<p class="empty">${ph === 'writing' && !list.length ? 'Share the invite link first. Then you can write about them.' : ph === 'opened' ? 'Nobody wrote any.' : 'You haven’t written any yet.'}</p>`);
   }
-  const all = [...(S.open || []), ...(ph === 'opened' ? S.sealed || [] : [])];
-  fill('peopleList', active().map((m) => {
-    const n = (S.open || []).filter((p) => p.by === m.uid).length, s = score(all, m.uid);
-    return `<div class="row person"><span>${esc(m.name)}${m.uid === S.user.uid ? ' (you)' : ''}<small>${n} general · ${m.sealed} sealed</small></span>`
-      + (s.total ? `<b>${s.right}/${s.total} right</b>` : '')
+  const open = S.open || [], sealed = ph === 'opened' ? S.sealed || [] : [], got = standings([...open, ...sealed], S.votes, S.ratings);
+  const pts = (m) => got.get(m.uid)?.points || 0;
+  fill('peopleList', (ph === 'opened' ? recapRows(recap(open, sealed, S.votes, S.ratings)) : '') + active().sort((a, b) => (a.uid === RATER) - (b.uid === RATER) || pts(b) - pts(a)).map((m) => {
+    const n = open.filter((p) => p.by === m.uid).length, s = got.get(m.uid);
+    return `<div class="row person"><span>${esc(m.name)}${m.uid === S.user.uid ? ' (you)' : ''}<small>${m.uid === RATER ? 'Rates the general ones' : `${n} general · ${m.sealed} sealed`}</small></span>`
+      + (s?.judged ? `<span class="pts"><b>${s.points}</b><small>${s.right}/${s.judged} right</small></span>` : '')
       + (g.owner === S.user.uid && m.uid !== g.owner ? `<button class="btn" data-act="askRemove" data-uid="${esc(m.uid)}">Remove</button>` : '') + '</div>';
   }).join(''));
+}
+function recapRows({ bold, miss, knows }) {
+  const one = (label, who, what) => `<div class="row"><span class="who"><b>${label}</b><span>${esc(who)}</span></span>${esc(what)}</div>`;
+  const list = (bold ? one('Boldest right call', `${nameOf(bold.by)} · ${bold.pct}% likely`, bold.text) : '')
+    + (miss ? one('Biggest miss', `${nameOf(miss.by)} · ${miss.pct}% likely`, miss.text) : '')
+    + (knows ? one('Knows the family best', `${knows.count} right about us`, knows.who.map(nameOf).join(', ')) : '');
+  return list && `<h3>The year in review</h3>${list}<h3>Points</h3>`;
+}
+
+/* ---- public figures: a file in the site, no sign-in needed ---- */
+const PUBLIC_YEAR = 2027;
+async function loadPublic() {
+  if (S.pub) { renderPublic(); return; }
+  try {
+    const res = await fetch(`data/public-${PUBLIC_YEAR}.json?v=${BUILD}`);
+    if (!res.ok) throw new Error(res.status);
+    S.pub = await res.json(); renderPublic();
+  } catch (e) { console.warn(e); fill('publicList', '<p class="empty">Couldn’t load these.</p><button class="btn" data-act="publicAgain">Try again</button>'); }
+}
+const saidOn = (d) => new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', year: 'numeric', month: 'short', ...(d.length > 7 ? { day: 'numeric' } : {}) }).format(new Date(d.length > 7 ? d : d + '-01'));
+function renderPublic() {
+  const cats = Object.keys(CATS).filter((c) => S.pub.some((p) => p.cat === c)), done = S.pub.filter((p) => p.result);
+  put('publicTag', done.length ? `${done.filter((p) => p.result === 'yes').length} of ${done.length} right so far` : `Famous people on ${PUBLIC_YEAR}`);
+  fill('publicCats', ['', ...cats].map((c) => `<button type="button" class="chip" data-act="publicCat" data-id="${c}" aria-pressed="${S.pubCat === c}">${c ? CATS[c] : 'All'}</button>`).join(''));
+  fill('publicList', cats.filter((c) => !S.pubCat || c === S.pubCat).map((c) => `<h3>${CATS[c]}</h3>` + S.pub.filter((p) => p.cat === c).map((p) => `<div class="row"><span class="who"><span><b>${esc(p.who)}</b> · ${esc(p.role)}</span><span>${RESULT[p.result || '']}</span></span>${esc(p.text)}`
+    + `${p.quote ? `<span class="quote">“${esc(p.quote.replace(/[,.]$/, ''))}”</span>` : ''}<a class="src" href="${esc(p.url)}" target="_blank" rel="noopener noreferrer">${esc(p.source)}, ${saidOn(p.said)}</a></div>`).join('')).join(''));
 }
 
 /* ---- writing ---- */
@@ -216,7 +277,7 @@ async function giveBack(uid, e) {
   unsent.drop(uid, e.id);
   if (!room || ls.get(draftKey(e.kind, e.code))) { lost.push(e.text); showLost(); return; }
   ls.set(draftKey(e.kind, e.code), e.text);
-  if (S.code === e.code) { $(e.kind + 'Text').value = e.text; if (e.about) S.about = e.about; show(); }
+  if (S.code === e.code) { $(e.kind + 'Text').value = e.text; if (e.kind === 'open') showCat(); if (e.about) S.about = e.about; show(); }
   toast('Not saved. Try again.');
 }
 const sending = new Set(); // sent since this page opened: send() deals with these itself
@@ -236,13 +297,27 @@ function send(kind) {
   const box = $(kind + 'Text'), text = cleanText(box.value, 500), code = S.code, about = S.about;
   if (kind === 'sealed' && !about) { toast('Pick who it’s about.'); return; }
   if (!text) { box.focus(); return; }
-  const uid = S.user.uid, id = store.newId(), entry = { id, code, kind, about: kind === 'sealed' ? about : '', text };
+  const cat = $('openCat').value || guessCat(text);
   box.value = ''; ls.set(draftKey(kind, code), '');
-  unsent.add(uid, entry); sending.add(id);
-  const job = kind === 'open' ? store.addOpen(uid, code, id, text) : store.addSealed(uid, code, id, about, text);
+  if (kind === 'open') { S.catPicked = false; showCat(); }
+  post(kind, text, kind === 'sealed' ? about : '', cat);
   if (!navigator.onLine) toast('Offline. It will send when you’re back.');
+  else if (kind === 'open' && vague(text)) toast('How will you know? Tap it to add a number or date.');
+}
+function post(kind, text, about, cat) {
+  const { code } = S, { uid } = S.user, id = store.newId(), entry = { id, code, kind, about, text };
+  unsent.add(uid, entry); sending.add(id);
+  const job = kind === 'open' ? store.addOpen(uid, code, id, text, cat) : store.addSealed(uid, code, id, about, text);
   job.then(() => unsent.drop(uid, id), (e) => { console.warn(e); giveBack(uid, entry); });
 }
+// The category follows the words until you pick one yourself.
+function showCat() { if (!S.catPicked) $('openCat').value = $('openText').value.trim() ? guessCat($('openText').value) : ''; }
+const catOptions = (picked) => Object.entries(CATS).map(([k, l]) => `<option value="${k}"${k === picked ? ' selected' : ''}>${l}</option>`).join('');
+$('openCat').innerHTML = `<option value="">Category</option>${catOptions()}`;
+$('openCat').addEventListener('change', (e) => { S.catPicked = !!e.target.value; showCat(); });
+$('openText').addEventListener('input', showCat);
+if (ls.get('sort')) $('sort').value = ls.get('sort');
+$('sort').addEventListener('change', (e) => { ls.set('sort', e.target.value); $('openList').scrollTop = 0; render(); });
 for (const kind of ['open', 'sealed']) {
   $(kind + 'Form').addEventListener('submit', (e) => { e.preventDefault(); send(kind); });
   $(kind + 'Text').addEventListener('input', (e) => ls.set(draftKey(kind, S.code), e.target.value));
@@ -250,9 +325,9 @@ for (const kind of ['open', 'sealed']) {
 const failed = (e) => { console.warn(e); toast('Not saved. Try again.'); };
 
 // A refused edit comes back with the typed words.
-function saveText(kind, id, text) {
+function saveText(kind, id, text, cat) {
   const { code } = S, { uid } = S.user;
-  store.change(code, kind, id, { text }).catch((e) => {
+  store.change(code, kind, id, cat ? { text, cat } : { text }).catch((e) => {
     failed(e);
     if (S.user?.uid !== uid) return;
     if (S.code === code && $('backdrop').hidden && S.group && now() === 'writing' && S[kind]?.some((x) => x.id === id)) editSheet(kind, id, text);
@@ -263,15 +338,28 @@ function saveText(kind, id, text) {
 function editSheet(kind, id, typed) {
   const p = S[kind]?.find((x) => x.id === id);
   if (!p) return;
-  const ph = now(), canText = ph === 'writing', canJudge = kind === 'open' || ph === 'opened';
-  if (!canText && !canJudge) { toast(`Sealed until ${dayLabel(S.group.revealAt)}.`); return; }
-  const pick = (r, label) => `<button type="button" class="btn" data-act="judge" data-kind="${kind}" data-id="${esc(id)}" data-r="${r}" aria-pressed="${p.result === r}">${label}</button>`;
+  const mine = p.by === S.user.uid, canText = mine && now() === 'writing', canJudge = truthOpen(S.group, Date.now(), kind);
+  if (!canText && !canJudge) { toast(kind === 'sealed' ? `Sealed until ${dayLabel(S.group.revealAt)}.` : `Writing closed ${lastDayLabel(S.group.lockAt)}.`); return; }
+  const my = myVote(id).truth, t = said(tally(S.votes, id, 'truth'), 'yes', 'no');
+  const pick = (r, label) => `<button type="button" class="btn" data-act="judge" data-kind="${kind}" data-id="${esc(id)}" data-r="${r}" aria-pressed="${my === r}">${label}</button>`;
   sheet(`<form data-form="edit" data-kind="${kind}" data-id="${esc(id)}">
     ${kind === 'sealed' ? `<h2>About ${esc(nameOf(p.about))}</h2>` : ''}
     ${canText ? `<textarea name="text" rows="4" maxlength="500" aria-label="Prediction">${esc(typed ?? p.text)}</textarea>` : `<p>${esc(p.text)}</p>`}
-    ${canJudge ? `<div class="two seg">${pick('yes', 'Came true')}${pick('no', 'Didn’t')}</div>` : ''}
+    ${canText && kind === 'open' ? `<select name="cat" aria-label="Category">${catOptions(catOf(p))}</select>` : ''}
+    ${canJudge ? `<p class="soft">Did it come true?${t ? ` Votes: ${t}` : ''}</p><div class="two seg">${pick('yes', 'Yes')}${pick('no', 'No')}</div>` : ''}
     ${canText ? `<div class="two"><button type="button" class="btn bad" data-act="delete" data-kind="${kind}" data-id="${esc(id)}">Delete</button><button class="btn main">Save</button></div>`
     : '<button type="button" class="btn" data-act="close">Close</button>'}</form>`, 'Prediction');
+}
+
+/* ---- ideas and pasted lists ---- */
+const MOST = 100;
+let pasted = [], pastedRaw = '';
+function pasteSheet() {
+  sheet(`<form data-form="paste"><h2>Paste a list</h2><textarea name="raw" rows="9" required aria-label="Your predictions" placeholder="One prediction per line">${esc(pastedRaw)}</textarea><button class="btn main">Next</button></form>`);
+}
+function pastedSheet() {
+  sheet(`<form data-form="pasted"><h2>${pasted.length} prediction${pasted.length === 1 ? '' : 's'}</h2><div class="lines">${pasted.map((p, i) => `<div><span>${esc(p.text)}</span><select name="c${i}" aria-label="Category">${catOptions(p.cat)}</select></div>`).join('')}</div>
+    <div class="two"><button type="button" class="btn" data-act="paste">Back</button><button class="btn main">Add all</button></div></form>`);
 }
 
 /* ---- sign-in and account ---- */
@@ -322,11 +410,28 @@ const ACT = {
     catch { sheet(`<h2>Invite link</h2><input readonly aria-label="Invite link" value="${esc(url)}"><button class="btn" data-act="close">Close</button>`); }
   },
   edit: (b) => editSheet(b.dataset.kind, b.dataset.id),
+  points: () => sheet('<h2>How points work</h2><p>Long shots pay more. If Claude calls it 10% likely and it comes true, you get 90 points.</p><p class="soft">Wrong ones cost nothing. The group votes on what came true.</p><button class="btn" data-act="close">OK</button>'),
+  agree: (b) => {
+    const { id, v } = b.dataset, my = myVote(id);
+    store.vote(S.user.uid, S.code, id, my.agree === v ? '' : v, my.truth).catch(failed);
+  },
+  ideas: (b) => sheet(`<h2>Ideas</h2><div class="ideas">${STARTERS[b.dataset.kind].map((t) => `<button class="btn" data-act="idea" data-kind="${b.dataset.kind}">${esc(t.trim())}…</button>`).join('')}</div>`),
+  idea: (b) => {
+    const { kind } = b.dataset, box = $(kind + 'Text');
+    box.value = b.textContent.replace('…', ' ') + box.value;
+    closeSheet(); box.dispatchEvent(new Event('input')); box.focus(); box.setSelectionRange(box.value.length, box.value.length);
+  },
+  paste: pasteSheet,
+  guest: () => { S.guest = true; show(); loadPublic(); },
+  guestBack: () => { S.guest = false; show(); },
+  publicAgain: loadPublic,
+  publicCat: (b) => { S.pubCat = b.dataset.id; $('publicBox').scrollTop = 0; renderPublic(); },
   judge: (b) => {
     const { kind, id, r } = b.dataset, p = S[kind].find((x) => x.id === id);
     const text = cleanText(b.form.elements.text?.value, 500);
     if (p && text && text !== p.text) saveText(kind, id, text); // words changed in the same sheet
-    if (p) store.change(S.code, kind, id, { result: p.result === r ? '' : r }).catch(failed);
+    const my = myVote(id);
+    if (p) store.vote(S.user.uid, S.code, id, my.agree, my.truth === r ? '' : r).catch(failed);
     closeSheet();
   },
   delete: (b) => {
@@ -363,7 +468,19 @@ $('sheet').addEventListener('submit', (e) => {
     if (name) { store.rename(S.user.uid, S.code, name).catch(failed); closeSheet(); }
   } else if (kind === 'edit') {
     const text = cleanText(v('text'), 500);
-    if (text) { closeSheet(); saveText(f.dataset.kind, f.dataset.id, text); }
+    if (text) { const cat = v('cat'); closeSheet(); saveText(f.dataset.kind, f.dataset.id, text, cat); }
+  } else if (kind === 'paste') {
+    pastedRaw = v('raw'); pasted = parseList(pastedRaw);
+    if (!pasted.length) { toast('No predictions found.'); return; }
+    const over = pasted.length > MOST;
+    pasted = pasted.slice(0, MOST); pastedSheet();
+    if (over) toast(`Only the first ${MOST} fit in one go.`);
+  } else if (kind === 'pasted') {
+    if (now() !== 'writing') { toast('Writing has closed.'); return; }
+    const all = pasted.map((p, i) => ({ ...p, cat: v('c' + i) }));
+    pasted = []; pastedRaw = ''; closeSheet();
+    all.reverse().forEach((p) => post('open', p.text, '', p.cat)); // newest on top, so the list reads in order
+    toast(`Added ${all.length}.`);
   }
 });
 

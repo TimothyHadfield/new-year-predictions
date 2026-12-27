@@ -9,7 +9,7 @@ import {
   getDoc, getDocFromServer, setDoc, updateDoc, writeBatch, serverTimestamp, Timestamp, arrayUnion, increment,
   waitForPendingWrites, terminate, clearIndexedDbPersistence,
 } from 'https://www.gstatic.com/firebasejs/12.16.0/firebase-firestore.js';
-import { newCode, yearFor, lockFor, revealFor } from './logic.js?v=2026-12-26.2';
+import { newCode, yearFor, lockFor, revealFor } from './logic.js?v=2026-12-26.3';
 
 const EMU = ['localhost', '127.0.0.1'].includes(location.hostname) && new URLSearchParams(location.search).has('emu');
 const app = initializeApp({
@@ -97,7 +97,7 @@ export async function joinGroup(uid, code, myName) {
 const ms = (t) => (t ? t.toMillis() : Date.now());
 const pred = (d) => { const x = d.data({ serverTimestamps: 'estimate' }); return { id: d.id, ...x, createdAt: ms(x.createdAt) }; };
 
-// on(part, value) with part = group | members | open | sealed. Returns { stop, recheck }.
+// on(part, value) with part = group | members | open | sealed | votes | ratings. Returns { stop, recheck }.
 export function watchGroup(uid, code, on, fail) {
   const stops = [];
   let sealedMode = '', stopSealed = null, timer = null, stopped = false, revealAt = Infinity, holdUntil = 0;
@@ -132,6 +132,7 @@ export function watchGroup(uid, code, on, fail) {
     return { uid: d.id, ...x, joinedAt: ms(x.joinedAt) };
   }).sort((a, b) => a.joinedAt - b.joinedAt)), fail));
   stops.push(onSnapshot(col('open'), (s) => on('open', s.docs.map(pred)), fail));
+  for (const n of ['votes', 'ratings']) stops.push(onSnapshot(col(n), (s) => on(n, s.docs.map((d) => ({ id: d.id, ...d.data() }))), fail));
   return {
     stop() { stopped = true; clearTimeout(timer); stops.forEach((f) => f()); if (stopSealed) stopSealed(); },
     recheck() { if (revealAt < Infinity) sealed(); }, // a sleeping phone's timers don't run
@@ -141,7 +142,7 @@ export function watchGroup(uid, code, on, fail) {
 /* ---- predictions. These resolve when the server has them; the screen updates at once. ---- */
 const stamps = () => ({ result: '', createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
 export const newId = () => doc(collection(db, 'groups')).id;
-export const addOpen = (uid, code, id, text) => setDoc(doc(db, 'groups', code, 'open', id), { by: uid, text, ...stamps() });
+export const addOpen = (uid, code, id, text, cat) => setDoc(doc(db, 'groups', code, 'open', id), { by: uid, text, cat, ...stamps() });
 export function addSealed(uid, code, id, about, text) {
   const b = writeBatch(db);
   b.set(doc(db, 'groups', code, 'sealed', id), { by: uid, about, text, ...stamps() });
@@ -160,6 +161,8 @@ export async function canWrite(uid, code) {
     return Date.now() < ms(g.data().lockAt) && me.data().removed === false;
   } catch { return false; }
 }
+// One vote per person per prediction: agree and truth, each '' | yes | no.
+export const vote = (uid, code, pred, agree, truth) => setDoc(doc(db, 'groups', code, 'votes', `${pred}_${uid}`), { pred, by: uid, agree, truth, updatedAt: serverTimestamp() });
 export const change = (code, kind, id, fields) => updateDoc(doc(db, 'groups', code, kind, id), { ...fields, updatedAt: serverTimestamp() });
 export function remove(uid, code, kind, id) {
   const b = writeBatch(db);

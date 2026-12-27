@@ -209,6 +209,9 @@ try {
   await mom.page.goto(HOME);
   await screen(mom, 'welcome', 'mom sees welcome');
   await phoneShots(mom, '1-welcome');
+  await act(mom, 'guest'); await see(mom, 'Federal Reserve', 'public ones show signed out', '#guest'); await phoneShots(mom, '1d-public');
+  await mom.page.locator('#guest [data-act=publicCat]', { hasText: 'Politics' }).click(); ok(await mom.page.locator('#publicList h3').count() === 1, 'one category'); await mom.page.locator('#guest [data-act=publicCat]').first().click();
+  await act(mom, 'guestBack'); await screen(mom, 'welcome', 'and back');
   await act(mom, 'email'); await phoneShots(mom, '1b-signin'); await act(mom, 'emailCreate'); await phoneShots(mom, '1c-create');
   await mom.page.keyboard.press('Escape');
   await signUp(mom, 'Mom', 'mom@test.dev');
@@ -241,7 +244,7 @@ try {
   ok(await mom.page.inputValue('#openText') === '', 'the box empties after adding');
   await addOpen(dad, NASTY); await see(mom, NASTY, 'odd characters show as typed', '#openList');
   ok(await mom.page.locator('#openList b, #openList img').count() === 0, 'odd characters are not HTML');
-  await dad.page.locator('#openList button.row', { hasText: '<b>' }).click();
+  await dad.page.locator('#openList button.say', { hasText: '<b>' }).click();
   ok(await dad.page.inputValue('#sheet textarea') === NASTY, 'odd characters survive the edit box');
   await dad.page.keyboard.press('Escape');
   const W500 = 'W'.repeat(520); await addOpen(dad, W500); await see(mom, 'W'.repeat(500), '500 characters arrive', '#openList');
@@ -258,17 +261,42 @@ try {
   await noLeak(dad, 'MOMSECRET', 'mom’s sealed one, dad’s side'); await noLeak(mom, 'DADSECRET', 'dad’s sealed one, mom’s side');
 
   section('edit, judge, delete, rename');
-  const openRow = (p, text) => p.page.locator('#openList button.row', { hasText: text });
+  const openRow = (p, text) => p.page.locator('#openList button.say', { hasText: text });
   await openRow(dad, 'MARKER-B').click(); await dad.page.fill('#sheet textarea', 'Gas drops under $3'); await dad.page.click('#sheet .btn.main');
   await see(mom, 'Gas drops under $3', 'an edit arrives live', '#openList');
-  await openRow(dad, 'Utah wins').click(); await dad.page.fill('#sheet textarea', 'Utah wins by 14'); await dad.page.locator('#sheet [data-r=yes]').click();
-  await see(mom, 'Came true', 'a judgement arrives live', '#openList');
-  await see(mom, 'Utah wins by 14', 'judging keeps words typed in the same sheet', '#openList');
-  await mom.page.waitForFunction(() => document.getElementById('peopleList').textContent.includes('1/1 right'), null, { timeout: T }).then(() => ok(true, 'score'), () => ok(false, 'score shows 1/1'));
+  await openRow(dad, 'Utah wins').click(); ok(await dad.page.locator('#sheet [data-act=judge]').count() === 0, 'no came-true vote before the year starts');
+  await dad.page.fill('#sheet textarea', 'Utah wins by 14'); await dad.page.selectOption('#sheet [name=cat]', 'other'); await dad.page.click('#sheet .btn.main');
+  await see(mom, 'Utah wins by 14', 'the new words arrive', '#openList'); await see(mom, '· Other', 'a changed category arrives', '#openList');
+const inRow = (p, text) => p.page.locator('#openList .row', { hasText: text });
+  ok(await inRow(dad, 'Utah wins').locator('[data-act=agree]').count() === 0, 'you can’t agree with yourself');
+  await tab(mom, 'open'); await inRow(mom, 'Utah wins').locator('[data-v=yes]').click(); await see(dad, '1 agree', 'an Agree arrives live', '#openList');
+  await inRow(mom, 'Utah wins').locator('[data-v=no]').click(); await see(dad, '1 no way', 'and can be switched', '#openList');
+  await inRow(mom, 'Utah wins').locator('[data-v=no]').click(); await gone(dad, '1 no way', 'and taken back', '#openList');
+  const utah = (await list(`groups/${code}/open`)).find((x) => x.text === 'Utah wins by 14').id;
+  await patch(`groups/${code}/ratings/${utah}`, { pct: 20, tip: 'TIP-ONE', text: 'Utah wins by 14', updatedAt: new Date() });
+  await see(mom, '20% likely', 'a rating shows to everyone', '#openList'); await see(dad, 'TIP-ONE', 'the tip shows to its writer', '#openList');
+  ok(!(await mom.page.locator('#openList').textContent()).includes('TIP-ONE'), 'and not to the others');
+
+  section('ideas, categories, sorting, a pasted list');
+  await mom.page.fill('#openText', 'The Jazz win the NBA championship'); ok(await mom.page.inputValue('#openCat') === 'sports', 'the category is guessed');
+  await mom.page.selectOption('#openCat', 'family'); await mom.page.fill('#openText', 'The Jazz win a lot more'); ok(await mom.page.inputValue('#openCat') === 'family', 'and your pick sticks');
+  await mom.page.click('#openForm .btn'); await toast(mom, 'How will you know?', 'a vague one gets a nudge'); ok(await mom.page.inputValue('#openCat') === '', 'the category resets');
+  await openRow(mom, 'a lot more').click(); await act(mom, 'delete'); await act(mom, 'delete');
+  await mom.page.locator('#openForm [data-act=ideas]').click(); await phoneShots(mom, '3b-ideas', true); await mom.page.locator('#sheet [data-act=idea]').first().click();
+  ok(await mom.page.inputValue('#openText') === 'The Super Bowl winner will be ', 'an idea goes in the box'); await mom.page.fill('#openText', '');
+  await act(mom, 'paste'); await phoneShots(mom, '3c-paste'); await mom.page.fill('#sheet textarea', 'SPORTS\n• PASTE-A wins it all\n• PASTE-B loses\nMoney:\n• PASTE-C hits 9000'); await mom.page.click('#sheet .btn.main');
+  await see(mom, '3 predictions', 'the list is read', '#sheet'); await phoneShots(mom, '3d-pasted'); await mom.page.click('#sheet .btn.main');
+  await see(dad, 'PASTE-C hits 9000', 'pasted ones arrive', '#openList'); await see(dad, 'PASTE-A wins', 'all of them', '#openList');
+  const paste = (await list(`groups/${code}/open`)).filter((x) => x.text.startsWith('PASTE')); ok(paste.length === 3 && paste.find((x) => x.text.startsWith('PASTE-C')).cat === 'money', 'all three, with categories');
+  await dad.page.selectOption('#sort', 'category'); ok((await dad.page.locator('#openList h3').allTextContents()).join().includes('Sports,'), 'sorted by category');
+  await dad.page.selectOption('#sort', 'boldest'); ok((await dad.page.locator('#openList .row').first().textContent()).includes('20% likely'), 'boldest first');
+  await dad.page.selectOption('#sort', 'newest');
+  for (const x of ['PASTE-A', 'PASTE-B', 'PASTE-C']) { await openRow(mom, x).click(); await act(mom, 'delete'); await act(mom, 'delete'); }
+  await gone(dad, 'PASTE', 'and can be deleted', '#openList');
   await openRow(dad, 'Gas drops').click(); await act(dad, 'delete');
   ok(await dad.page.locator('#sheet [data-act=delete]').textContent() === 'Really delete?', 'delete asks once');
   await act(dad, 'delete'); await gone(mom, 'Gas drops', 'a delete arrives live', '#openList');
-  await dad.page.locator('#sealedList button.row', { hasText: 'DADSECRET' }).click();
+  await dad.page.locator('#sealedList button.say', { hasText: 'DADSECRET' }).click();
   ok(await dad.page.locator('#sheet [data-act=judge]').count() === 0, 'a sealed one can’t be judged yet'); await dad.page.keyboard.press('Escape');
   await act(dad, 'account'); await dad.page.fill('#sheet [name=name]', LONG); await dad.page.click('#sheet .btn.main');
   await see(mom, LONG, 'a new name arrives live', '#peopleList').catch(() => {});
@@ -381,6 +409,8 @@ try {
   before = (await rects(mom)).filter((r) => !/list/i.test(r)); await tab(mom, 'open'); await tab(mom, 'people'); await tab(mom, 'sealed'); after = (await rects(mom)).filter((r) => !/list/i.test(r));
   ok(before.join('|') === after.join('|'), 'changing tabs and back moves nothing');
   await act(mom, 'why'); await phoneShots(mom, '6b-why'); await act(mom, 'close');
+  await tab(mom, 'public'); await see(mom, 'Federal Reserve', 'public ones load', '#publicList'); await phoneShots(mom, '12-public');
+  await dad.page.click('#views [data-tab=public]'); await see(dad, 'Federal Reserve', 'on a laptop too', '#publicList'); await shot(dad, '12-public'); await dad.page.click('#views [data-tab=open]');
   await tab(mom, 'open'); await phoneShots(mom, '3-general'); await tab(mom, 'sealed'); await phoneShots(mom, '4-about-us'); await tab(mom, 'people'); await phoneShots(mom, '5-group');
   await act(mom, 'account'); await phoneShots(mom, '6c-account'); await mom.page.keyboard.press('Escape');
   await tab(mom, 'open'); await openRow(mom, 'Yellowstone').click(); await phoneShots(mom, '6-edit'); await mom.page.keyboard.press('Escape');
@@ -417,8 +447,8 @@ try {
   await shot(dad, '6e-not-saved'); await dad.page.keyboard.press('Escape');
   await see(dad, 'Opens Dec 31', 'the header says when it opens');
   ok(!(await dad.page.locator('#openForm').isVisible()) && !(await dad.page.locator('#sealedForm').isVisible()), 'the writing boxes are gone');
-  await dad.page.locator('#sealedList button.row', { hasText: 'DADSECRET' }).click(); await toast(dad, 'Sealed until Dec 31.', 'a sealed one can’t be changed');
-  await openRow(dad, 'WWW').click(); ok(await dad.page.locator('#sheet textarea').count() === 0, 'general ones can’t be reworded'); await shot(dad, '10-closed-edit'); await dad.page.keyboard.press('Escape');
+  await dad.page.locator('#sealedList button.say', { hasText: 'DADSECRET' }).click(); await toast(dad, 'Sealed until Dec 31.', 'a sealed one can’t be changed');
+  await openRow(dad, 'WWW').click(); ok(await dad.page.locator('#sheet textarea').count() === 0, 'general ones can’t be reworded'); await toast(dad, 'Writing closed', 'and it says why');
   await tab(mom, 'sealed'); await phoneShots(mom, '10-closed');
   await noLeak(dad, 'MOMSECRET', 'closed but not opened');
 
@@ -437,20 +467,26 @@ try {
   await noLeak(fast, 'MOMSECRET', 'a fast clock opens nothing early');
 
   section('December 31');
-  await patch(`groups/${code}`, { revealAt: at(30) });
+  await patch(`groups/${code}`, { year: 2026, revealAt: at(30) }); // the rules open came-true votes on Jan 1 of the group’s year
   await see(dad, 'MOMSECRET', 'dad sees mom’s', '#sealedList'); await see(dad, 'CROWDSECRET', 'and everyone else’s', '#sealedList');
   await see(mom, 'DADSECRET', 'mom sees dad’s', '#sealedList');
-  await see(mom, '2027 · Opened', 'the header says opened');
+  await see(mom, '2026 · Opened', 'the header says opened');
   await fast.page.clock.fastForward(65000); await see(fast, 'MOMSECRET', 'the fast clock catches up by itself', '#sealedList');
   await slow.page.waitForTimeout(300); ok(!(await slow.page.locator('#sealedList').textContent()).includes('MOMSECRET'), 'the slow clock hasn’t asked yet');
   await slow.page.clock.setSystemTime(Date.now()); await slow.page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
   await see(slow, 'MOMSECRET', 'coming back to the page opens them', '#sealedList');
   await fast.ctx.close(); await slow.ctx.close();
-  await mom.page.locator('#sealedList button.row', { hasText: 'MOMSECRET' }).click(); await phoneShots(mom, '11-opened-judge'); await mom.page.locator('#sheet [data-r=yes]').click();
+  await mom.page.locator('#sealedList button.say', { hasText: 'MOMSECRET' }).click(); await phoneShots(mom, '11-opened-judge'); await mom.page.locator('#sheet [data-r=yes]').click();
   await see(dad, 'Came true', 'dad sees the verdict', '#sealedList');
-  await mom.page.locator('#sealedList button.row', { hasText: 'license' }).click(); await mom.page.locator('#sheet [data-r=no]').click();
-  await dad.page.waitForFunction(() => [...document.querySelectorAll('.person')].some((e) => e.textContent.includes('Mom') && e.textContent.includes('1/2 right')), null, { timeout: T }).then(() => ok(true, 'mom’s score'), () => ok(false, 'mom’s score is 1/2'));
-  await tab(mom, 'people'); ok((await mom.page.locator('.person', { hasText: 'Dad' }).textContent()).includes('1/1 right'), 'dad’s score is 1/1');
+  await dad.page.locator('#sealedList button.say', { hasText: 'MOMSECRET' }).click(); await see(dad, '1 yes', 'the count so far shows', '#sheet'); await dad.page.locator('#sheet [data-r=no]').click();
+  await gone(mom, 'Came true', 'a tie settles nothing', '#sealedList');
+  await dad.page.locator('#sealedList button.say', { hasText: 'MOMSECRET' }).click(); await dad.page.locator('#sheet [data-r=yes]').click(); await see(mom, 'Came true', 'changing a vote settles it', '#sealedList');
+  await mom.page.locator('#sealedList button.say', { hasText: 'license' }).click(); await mom.page.locator('#sheet [data-r=no]').click();
+  await tab(mom, 'open'); await openRow(mom, 'Utah wins').click(); await mom.page.locator('#sheet [data-r=yes]').click();
+  const line = (p, who, text, name) => p.page.waitForFunction(([w, t]) => [...document.querySelectorAll('.person')].some((e) => e.textContent.includes(w) && e.textContent.includes(t)), [who, text], { timeout: T }).then(() => ok(true, name), async () => ok(false, name, await p.page.locator('#peopleList').textContent()));
+  await line(dad, 'Mom', '501/2 right', 'mom: 50 points, 1 of 2'); await line(dad, 'Dad', '801/1 right', 'dad: 80 points for a 20% call');
+  await see(dad, 'Boldest right call', 'the recap shows', '#peopleList'); await see(dad, 'Knows the family best', 'with who knows the family', '#peopleList');
+  await tab(mom, 'people');
   await phoneShots(mom, '11-opened-group'); await tab(mom, 'sealed'); await phoneShots(mom, '11-opened-about-us'); await tab(mom, 'open'); await phoneShots(mom, '11-opened-general');
   await shot(dad, '11-opened');
 

@@ -150,8 +150,10 @@ export const STARTERS = {
   sealed: ['Will be living in ', 'Will start working at ', 'Will finally ', 'Will quit ', 'Will buy ', 'Will get really into ', 'Will be dating ', 'Will travel to ', 'Will break ', 'By December, will be able to '],
 };
 
-// Kept until the new screens replace it.
-export function score(list, uid) {
-  const judged = list.filter((p) => p.by === uid && p.result);
-  return { right: judged.filter((p) => p.result === 'yes').length, total: judged.length };
-}
+/* ---- Claude, and when votes are open (firestore.rules has the same dates) ---- */
+export const RATER = '86qpzT7UptUxVbZ7WaLRtuabRti2';
+export const agreeOpen = (g, now) => now < g.lockAt + 7 * DAY;
+export const truthOpen = (g, now, kind) => (kind === 'sealed' ? now >= g.revealAt : now >= Date.UTC(g.year, 0, 1, 7));
+// "Gas gets more expensive": more by how much? Any number settles it.
+const FUZZY = /(?<![\w])(?:more|less|better|worse|bigger|smaller|higher|lower|closer|improves?|increases?|decreases?|a lot|lots|huge|crazy|popular|good|great|bad|amazing|interesting|happier|healthier|changes?)(?![\w])/i;
+export const vague = (text) => !/\d/.test(text) && FUZZY.test(text);

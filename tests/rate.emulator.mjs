@@ -1,0 +1,30 @@
+// firebase emulators:exec --only firestore,auth --project demo-nyp "node tests/rate.emulator.mjs"
+// tools/rate.mjs joins a group, lists, saves, and only lists again what was edited. The rules only let the real rater's uid write.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { RATER } from '../js/logic.js';
+const DOCS = 'http://127.0.0.1:8093/v1/projects/demo-nyp/databases/(default)/documents', AUTH = 'http://127.0.0.1:9193/identitytoolkit.googleapis.com/v1';
+const owner = { authorization: 'Bearer owner', 'content-type': 'application/json' };
+const enc = (v) => (v instanceof Date ? { timestampValue: v.toISOString() } : typeof v === 'number' ? { integerValue: String(v) } : typeof v === 'boolean' ? { booleanValue: v } : { stringValue: v });
+const put = async (doc, f) => { const r = await fetch(`${DOCS}/${doc}`, { method: 'PATCH', headers: owner, body: JSON.stringify({ fields: Object.fromEntries(Object.entries(f).map(([k, v]) => [k, enc(v)])) }) }); assert.ok(r.ok, await r.text()); };
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rate-')), RATERFILE = path.join(dir, 'r.json'), OUT = path.join(dir, 'o.json');
+fs.writeFileSync(RATERFILE, JSON.stringify({ email: 'rater@test.dev', password: 'secret-1' }));
+const made = await fetch(`${AUTH}/projects/demo-nyp/accounts`, { method: 'POST', headers: owner, body: JSON.stringify({ localId: RATER, email: 'rater@test.dev', password: 'secret-1' }) }); assert.ok(made.ok, await made.text());
+const day = 864e5, now = new Date();
+await put('groups/RATEAB', { name: 'Fam', year: 2027, owner: 'mom', createdAt: now, lockAt: new Date(+now + day), revealAt: new Date(+now + 2 * day) });
+await put('groups/RATEAB/open/a', { by: 'mom', text: 'It snows', cat: 'climate', result: '', createdAt: now, updatedAt: now });
+await put('groups/RATEAB/open/b', { by: 'mom', text: 'It rains', result: '', createdAt: now, updatedAt: now });
+await put('groups/RATEAB/sealed/s', { by: 'mom', about: 'dad', text: 'SECRET', result: '', createdAt: now, updatedAt: now });
+const run = (...a) => execFileSync('node', ['tools/rate.mjs', 'RATEAB', ...a], { env: { ...process.env, EMU: '1', RATER: RATERFILE }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+const first = run('list');
+assert.deepEqual(JSON.parse(first).map((x) => x.id).sort(), ['a', 'b']); assert.ok(!first.includes('SECRET'));
+fs.writeFileSync(OUT, JSON.stringify([{ id: 'a', pct: 95, tip: '' }, { id: 'b', pct: 10, tip: 'Where?' }]));
+assert.match(run('save', OUT), /Saved 2/);
+assert.deepEqual(JSON.parse(run('list')), []);
+await put('groups/RATEAB/open/b', { by: 'mom', text: 'It rains in Orem', result: '', createdAt: now, updatedAt: now });
+assert.deepEqual(JSON.parse(run('list')).map((x) => x.id), ['b']);
+fs.rmSync(dir, { recursive: true });
+console.log('rate ok');

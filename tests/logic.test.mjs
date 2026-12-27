@@ -62,4 +62,17 @@ assert.deepEqual(ids('newest'), [['', '321']]);
 assert.deepEqual(ids('person'), [['You', '2'], ['Al', '31']]);
 assert.deepEqual(ids('category'), [['Family', '3'], ['Tech', '1'], ['Other', '2']]);
 assert.deepEqual(ids('boldest'), [['', '213']]);
+assert.ok(L.vague('Gas gets more expensive') && L.vague('The economy improves'));
+assert.ok(!L.vague('Gas hits $5, more than now') && !L.vague('Mom moves to Provo'));
+const yr = { year: 2027, lockAt: lock, revealAt: open }, JAN1 = Date.UTC(2027, 0, 1, 7);
+assert.deepEqual([L.truthOpen(yr, JAN1 - 1, 'open'), L.truthOpen(yr, JAN1, 'open'), L.truthOpen(yr, open - 1, 'sealed'), L.truthOpen(yr, open, 'sealed')], [false, true, false, true]);
+assert.deepEqual([L.agreeOpen(yr, lock + 7 * 864e5 - 1), L.agreeOpen(yr, lock + 7 * 864e5)], [true, false]);
+// the public file: every entry complete and sourced
+const { readFileSync } = await import('node:fs');
+const pub = JSON.parse(readFileSync(new URL('../data/public-2027.json', import.meta.url), 'utf8'));
+for (const p of pub) {
+  assert.ok(p.who && p.role && p.source && p.check && p.text.length <= 160 && p.cat in L.CATS && ['', 'yes', 'no'].includes(p.result), p.who);
+  assert.match(p.url, /^https:\/\//); assert.match(p.said, /^20\d\d-\d\d(-\d\d)?$/);
+}
+assert.equal(new Set(pub.map((p) => p.text)).size, pub.length);
 console.log('logic ok');

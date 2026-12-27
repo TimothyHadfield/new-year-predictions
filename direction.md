@@ -18,8 +18,11 @@ _From Tim's request, 2026-12-26. **This overrules every other file.** No intervi
 1. Groups, general predictions, sealed predictions about members, opening on Dec 31.
 2. Marking what came true, with a count per person (assumed, small).
 
+3. Added 2026-12-26, "build all the ones of your suggestion.j": Claude's likelihood ratings and wording tips, points, categories, sorting, Agree / No way, starter ideas, a group vote on what came true, a year-end recap. Tim: "it would be nice to have these prediction's maybe analyzed by claude itself on quality".
+4. "I also want to make a public sectoin where you keep track of public figure's predictions online that they've made for 2027 and put them on the cite."
+
 ## Parking lot
-- Reminders, categories, confidence, votes, a new round for the next year in the same group.
+- Reminders, a new round for the next year in the same group.
 
 ## Taste
 Dark with gold, like Fitness (assumed).
