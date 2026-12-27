@@ -89,7 +89,7 @@ service cloud.firestore {
           && request.resource.data.by == request.auth.uid
           && request.resource.data.about is string
           && request.resource.data.about != request.auth.uid
-          && exists(memberPath(request.resource.data.about))
+          && get(memberPath(request.resource.data.about)).data.removed == false
           && text(request.resource.data.text, 500)
           && request.resource.data.result == ''
           && request.resource.data.createdAt == request.time;
