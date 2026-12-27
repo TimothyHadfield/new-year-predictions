@@ -4,6 +4,9 @@ rules_version = '2';
 // groups/{CODE}/members/{uid}  one per person. Never deleted: the owner sets removed:true.
 // groups/{CODE}/open/{id}      general predictions: every member reads them straight away.
 // groups/{CODE}/sealed/{id}    about another member: ONLY the writer reads them until revealAt, then every member.
+// groups/{CODE}/votes/{predId_uid}  one member's Agree / No way, and later whether it came true.
+// groups/{CODE}/ratings/{predId}    Claude's likelihood and tip. Only the rater account writes them; it is an ordinary
+//                              member otherwise, so it can't read sealed ones early either.
 // users/{uid}                  your own list of groups.
 // Dates are fixed when the group is made, so nobody (the owner included) can open sealed ones early.
 service cloud.firestore {
@@ -28,6 +31,9 @@ service cloud.firestore {
       function writable() { return request.time < groupData().lockAt; }
       function opened() { return request.time >= groupData().revealAt; }
       function onlyText() { return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['text', 'updatedAt']); }
+      function onlyTextOrCat() { return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['text', 'cat', 'updatedAt']) && goodCat(); }
+      function goodCat() { return request.resource.data.get('cat', 'other') in ['family', 'sports', 'world', 'politics', 'tech', 'money', 'climate', 'fun', 'other']; }
+      function visible(id) { return exists(/databases/$(database)/documents/groups/$(code)/open/$(id)) || opened(); }
       function onlyResult() {
         return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['result', 'updatedAt'])
           && request.resource.data.result in ['', 'yes', 'no'];
@@ -72,14 +78,37 @@ service cloud.firestore {
       match /open/{id} {
         allow read: if isMember();
         allow create: if isMember() && writable() && stamped()
-          && request.resource.data.keys().hasOnly(['by', 'text', 'result', 'createdAt', 'updatedAt'])
+          && request.resource.data.keys().hasOnly(['by', 'text', 'cat', 'result', 'createdAt', 'updatedAt']) && goodCat()
           && request.resource.data.by == request.auth.uid
           && text(request.resource.data.text, 500)
           && request.resource.data.result == ''
           && request.resource.data.createdAt == request.time;
         allow update: if mine() && stamped()
-          && ((writable() && onlyText() && text(request.resource.data.text, 500)) || onlyResult());
+          && ((writable() && onlyTextOrCat() && text(request.resource.data.text, 500)) || onlyResult());
         allow delete: if mine() && writable();
+      }
+
+      match /votes/{id} {
+        function v() { return request.resource.data; }
+        function was(k) { return resource == null ? '' : resource.data[k]; }
+        allow read: if isMember();
+        allow create, update: if isMember() && stamped()
+          && v().keys().hasOnly(['pred', 'by', 'agree', 'truth', 'updatedAt'])
+          && v().by == request.auth.uid && v().pred is string && id == v().pred + '_' + request.auth.uid
+          && v().agree in ['', 'yes', 'no'] && v().truth in ['', 'yes', 'no']
+          && visible(v().pred)
+          && (v().agree == was('agree') || request.time < groupData().lockAt + duration.value(7, 'd'))
+          && (v().truth == was('truth') || request.time >= timestamp.date(groupData().year, 1, 1) + duration.value(7, 'h'));
+      }
+
+      match /ratings/{id} {
+        allow read: if isMember();
+        allow create, update: if isMember() && request.auth.uid == '86qpzT7UptUxVbZ7WaLRtuabRti2' && stamped()
+          && request.resource.data.keys().hasOnly(['pct', 'tip', 'text', 'updatedAt'])
+          && request.resource.data.pct is int && request.resource.data.pct >= 1 && request.resource.data.pct <= 99
+          && request.resource.data.tip is string && request.resource.data.tip.size() <= 200
+          && text(request.resource.data.text, 500)
+          && visible(id);
       }
 
       match /sealed/{id} {

@@ -386,5 +386,55 @@ no('a list of 51', await commit(finn, merge(`users/${finn}`, { groups: union('ON
 no('deleting my list', await commit(bob, del(U)));
 no('any other collection', await commit(bob, set('other/x', { a: 1 })));
 
+/* ---- categories, votes and Claude's ratings, in a fresh group ---- */
+{
+  const C = newCode(), g = `groups/${C}`, rater = '86qpzT7UptUxVbZ7WaLRtuabRti2';
+  await commit(alice, ...createBatch(C, alice)); await commit(bob, ...joinBatch(C, bob)); await commit(rater, ...joinBatch(C, rater, 'Claude'));
+  const addO = (id, more) => commit(bob, set(`${g}/open/${id}`, openDoc(bob, more)));
+  yes('cat: add with one', await addO('p1', { cat: 'sports' }));
+  yes('cat: change it', await commit(bob, update(`${g}/open/p1`, { cat: 'money', updatedAt: NOW })));
+  no('cat: unknown', await addO('p2', { cat: 'hacks' }));
+  no('cat: change to unknown', await commit(bob, update(`${g}/open/p1`, { cat: 'hacks', updatedAt: NOW })));
+  yes('one sealed by bob', await commit(bob, set(`${g}/sealed/s1`, sealedDoc(bob, alice)), update(`${g}/members/${bob}`, { sealed: inc(1) })));
+
+  const vote = (who, pred, more = {}, id = `${pred}_${who}`) => commit(who, set(`${g}/votes/${id}`, { pred, by: who, agree: '', truth: '', updatedAt: NOW, ...more }));
+  const y = new Date(revealFor(yearFor(Date.now()))).getUTCFullYear(), begun = Date.now() >= Date.UTC(y, 0, 1, 7);
+  yes('vote: agree', await vote(alice, 'p1', { agree: 'yes' }));
+  yes('vote: change my mind', await vote(alice, 'p1', { agree: 'no' }));
+  yes('vote: members read them', await list(bob, `${g}/votes`));
+  no('vote: non-member reads', await list(eve, `${g}/votes`));
+  no('vote: non-member votes', await vote(eve, 'p1', { agree: 'yes' }));
+  no('vote: as someone else', await commit(alice, set(`${g}/votes/p1_${bob}`, { pred: 'p1', by: bob, agree: 'yes', truth: '', updatedAt: NOW })));
+  no('vote: twice under another id', await vote(alice, 'p1', { agree: 'yes' }, 'p1_again'));
+  no('vote: odd value', await vote(alice, 'p1', { agree: 'maybe' }));
+  no('vote: extra field', await vote(alice, 'p1', { agree: 'yes', weight: 9 }));
+  no('vote: on a sealed one while sealed (would reveal its id)', await vote(alice, 's1', { agree: 'yes' }));
+  no('vote: delete', await commit(alice, del(`${g}/votes/p1_${alice}`)));
+  if (!begun) no('truth: before the year starts', await vote(alice, 'p1', { agree: 'no', truth: 'yes' }));
+
+  const rate = (who, id, more = {}) => commit(who, set(`${g}/ratings/${id}`, { pct: 10, tip: 'Add a date', text: 'It will snow on Easter', updatedAt: NOW, ...more }));
+  yes('rating: Claude rates', await rate(rater, 'p1'));
+  yes('rating: members read', await get(alice, `${g}/ratings/p1`));
+  no('rating: non-member reads', await get(eve, `${g}/ratings/p1`));
+  no('rating: the owner writes one', await rate(alice, 'p1', { pct: 1 }));
+  no('rating: the writer writes one', await rate(bob, 'p1', { pct: 1 }));
+  for (const pct of [0, 100, 5.5, '10']) no(`rating: pct ${JSON.stringify(pct)}`, await rate(rater, 'p1', { pct }));
+  no('rating: long tip', await rate(rater, 'p1', { tip: 'x'.repeat(201) }));
+  no('rating: a sealed one while sealed', await rate(rater, 's1'));
+  no('rating: Claude reads a sealed one', await get(rater, `${g}/sealed/s1`));
+  no('rating: Claude queries sealed ones', await query(rater, g, { collectionId: 'sealed' }));
+
+  await seed(update(g, { year: y - 1, lockAt: new Date(Date.now() - 8 * DAY) }));
+  no('agree: more than a week after writing closed', await vote(alice, 'p1', { agree: 'yes' }));
+  no('agree: new one after that', await vote(bob, 'p1', { agree: 'yes' }));
+  yes('truth: once the year has started, keeping my agree', await vote(alice, 'p1', { agree: 'no', truth: 'yes' }));
+  no('truth: on a sealed one before it opens', await vote(alice, 's1', { truth: 'yes' }));
+  await seed(update(g, { revealAt: new Date(Date.now() - 500) }));
+  yes('truth: on a sealed one once opened', await vote(alice, 's1', { truth: 'yes' }));
+  yes('rating: a sealed one once opened', await rate(rater, 's1'));
+  await seed(update(`${g}/members/${rater}`, { removed: true }));
+  no('rating: Claude after being removed', await rate(rater, 'p1'));
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exitCode = failed ? 1 : 0;
