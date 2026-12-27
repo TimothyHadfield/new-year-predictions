@@ -1,15 +1,17 @@
 // Screens and events. Lists re-render; the writing boxes never do (so the keyboard and typed text stay put).
-import { BUILD } from './version.js';
-import * as store from './store.js';
-import { esc, cleanCode, cleanText, phase, dayLabel, lastDayLabel, daysLeft, newestFirst, groupByAbout, score } from './logic.js';
+import { BUILD } from './version.js?v=2026-12-26.2';
+import * as store from './store.js?v=2026-12-26.2';
+import { esc, cleanCode, cleanText, phase, dayLabel, lastDayLabel, daysLeft, newestFirst, groupByAbout, score } from './logic.js?v=2026-12-26.2';
 
 const $ = (id) => document.getElementById(id);
 const ls = {
   get(k) { try { return localStorage.getItem('nyp:v1:' + k) || ''; } catch { return ''; } },
   set(k, v) { try { v ? localStorage.setItem('nyp:v1:' + k, v) : localStorage.removeItem('nyp:v1:' + k); } catch { /* storage blocked */ } },
 };
-const S = { user: null, codes: null, code: '', starting: false, tab: 'open', about: '', group: null, members: null, open: null, sealed: null };
-let stopGroups = null, stopGroup = null;
+const S = { user: null, leaving: false, denied: new Set(), codes: null, code: '', starting: false, tab: 'open', about: '', group: null, members: null, open: null, sealed: null };
+let stopGroups = null, watching = null;
+const SCREENS = ['loading', 'welcome', 'start', 'group'];
+const draftKey = (kind, code) => `draft:${S.user.uid}:${kind}:${code}`; // per person: families share devices
 
 /* An invite link (?join=CODE) survives signing in. */
 {
@@ -22,8 +24,26 @@ let stopGroups = null, stopGroup = null;
 let toastTimer;
 function toast(msg) { $('toast').textContent = msg; $('toast').hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => { $('toast').hidden = true; }, 3500); }
 let sheetFrom = null;
-function sheet(html) { if ($('backdrop').hidden) sheetFrom = document.activeElement; $('sheet').innerHTML = html; $('sheet').scrollTop = 0; $('backdrop').hidden = false; }
-function closeSheet() { $('backdrop').hidden = true; $('sheet').innerHTML = ''; if (sheetFrom?.isConnected) sheetFrom.focus({ preventScroll: true }); sheetFrom = null; }
+const behind = (off) => { for (const s of SCREENS) $(s).inert = off; };
+function sheet(html, label) {
+  const el = $('sheet');
+  if ($('backdrop').hidden) sheetFrom = document.activeElement;
+  el.innerHTML = html; el.scrollTop = 0; el.setAttribute('aria-label', label || el.querySelector('h2')?.textContent || '');
+  $('backdrop').hidden = false; behind(true); el.focus({ preventScroll: true });
+}
+function closeSheet() {
+  $('backdrop').hidden = true; $('sheet').innerHTML = ''; behind(false);
+  if (sheetFrom?.isConnected) sheetFrom.focus({ preventScroll: true });
+  sheetFrom = null;
+  showLost();
+}
+// Words that couldn't be saved and have no box to go back into.
+let lost = [];
+function showLost() {
+  if (!lost.length || !$('backdrop').hidden) return;
+  const text = lost.join('\n\n'); lost = [];
+  sheet(`<h2>Not saved</h2><textarea readonly rows="6" aria-label="Not saved">${esc(text)}</textarea><button class="btn" data-act="close">Close</button>`);
+}
 const person = (uid) => S.members?.find((m) => m.uid === uid);
 const nameOf = (uid) => (uid === S.user.uid ? 'You' : person(uid)?.name || 'Someone');
 const active = () => (S.members || []).filter((m) => !m.removed);
@@ -36,6 +56,8 @@ const ERR = {
   'auth/invalid-email': 'Check the email address.',
   'auth/weak-password': 'Use at least 6 characters.',
   'auth/invalid-credential': 'Wrong email or password.',
+  'auth/wrong-password': 'Wrong email or password.',
+  'auth/user-not-found': 'Wrong email or password.',
   'auth/too-many-requests': 'Too many tries. Wait a few minutes.',
   'auth/network-request-failed': 'No connection.',
   'auth/popup-blocked': 'Google was blocked here. Open this page in Safari, or use email.',
@@ -49,9 +71,9 @@ async function busy(btn, job) { if (btn.disabled) return; btn.disabled = true; t
 
 /* ---- which screen ---- */
 function show() {
-  const id = S.user === null ? 'loading' : !S.user ? 'welcome' : !S.codes ? 'loading'
+  const id = S.user === null || S.leaving ? 'loading' : !S.user ? 'welcome' : !S.codes ? 'loading'
     : (S.starting || !S.codes.length) ? 'start' : (S.group && S.members ? 'group' : 'loading');
-  for (const s of ['loading', 'welcome', 'start', 'group']) $(s).hidden = s !== id;
+  for (const s of SCREENS) $(s).hidden = s !== id;
   if (id === 'start') {
     if (!$('myName').value) $('myName').value = firstName();
     if (!$('joinCode').value && ls.get('invite')) $('joinCode').value = ls.get('invite');
@@ -60,44 +82,62 @@ function show() {
   if (id === 'group') render();
 }
 
+function clearLists() { for (const id of ['openList', 'sealedList', 'peopleList', 'aboutChips']) { $(id).innerHTML = ''; delete $(id).dataset.html; } }
 function reset() {
-  stopGroups?.(); stopGroup?.(); stopGroups = stopGroup = null;
-  Object.assign(S, { codes: null, code: '', starting: false, about: '', group: null, members: null, open: null, sealed: null });
+  stopGroups?.(); watching?.stop(); stopGroups = watching = null;
+  clearLists(); lost = [];
+  for (const id of ['openText', 'sealedText', 'myName', 'groupName', 'joinCode']) $(id).value = '';
+  Object.assign(S, { denied: new Set(), codes: null, code: '', starting: false, about: '', group: null, members: null, open: null, sealed: null });
 }
 
 store.onUser((u) => {
   reset(); closeSheet();
   S.user = u || false;
-  $('myName').value = '';
   if (u) {
-    stopGroups = store.watchMyGroups(u.uid, (codes) => {
+    checkUnsent(u.uid);
+    stopGroups = store.watchMyGroups(u.uid, (all) => {
+      const codes = all.filter((c) => !S.denied.has(c));
       const first = !S.codes;
       S.codes = codes;
       const invite = ls.get('invite');
       if (invite && codes.includes(invite)) { ls.set('invite', ''); enter(invite); return; }
       if (first && invite) S.starting = true;
-      if (codes.length && !codes.includes(S.code)) enter(codes.includes(ls.get('last')) ? ls.get('last') : codes[codes.length - 1]);
+      if (codes.length && !codes.includes(S.code)) enterAny();
       else show();
     }, (e) => { console.warn(e); toast('Couldn’t load. Check your connection.'); });
   }
   show();
 });
 
+const enterAny = () => enter(S.codes.includes(ls.get('last')) ? ls.get('last') : S.codes[S.codes.length - 1]);
+// This group won't open for you (you were removed): leave it and carry on with the others.
+function drop(code) {
+  if (S.code !== code || !S.user || S.leaving) return;
+  watching?.stop(); watching = null;
+  S.denied.add(code); S.codes = (S.codes || []).filter((c) => c !== code);
+  if (ls.get('last') === code) ls.set('last', '');
+  Object.assign(S, { code: '', about: '', group: null, members: null, open: null, sealed: null });
+  clearLists(); closeSheet();
+  if (S.codes.length) enterAny(); else { S.starting = true; show(); }
+  toast('You can’t open that group.');
+}
+
 function enter(code) {
-  stopGroup?.();
+  watching?.stop();
+  clearLists();
   Object.assign(S, { code, about: '', group: null, members: null, open: null, sealed: null });
   ls.set('last', code);
-  $('openText').value = ls.get('draft:open:' + code);
-  $('sealedText').value = ls.get('draft:sealed:' + code);
-  stopGroup = store.watchGroup(S.user.uid, code, (part, value) => {
+  $('openText').value = ls.get(draftKey('open', code));
+  $('sealedText').value = ls.get(draftKey('sealed', code));
+  watching = store.watchGroup(S.user.uid, code, (part, value) => {
     if (S.code !== code) return;
+    if (part === 'members' && value.find((m) => m.uid === S.user.uid)?.removed) { drop(code); return; }
     S[part] = value;
     if (part === 'group') ls.set('name:' + code, value.name);
     show();
   }, (e) => {
     console.warn(e);
-    if (S.code !== code || !S.user) return;
-    if (e.code === 'permission-denied') { S.starting = true; show(); toast('You can’t open that group.'); }
+    if (e.code === 'permission-denied') drop(code);
   });
   show();
 }
@@ -116,14 +156,29 @@ function row(p, kind) {
 }
 function fill(id, html) { const el = $(id); if (el.dataset.html === html) return; const y = el.scrollTop; el.innerHTML = html; el.dataset.html = html; el.scrollTop = y; }
 
+// Updated in place, so a tapped name keeps the focus.
+function chips(list) {
+  const box = $('aboutChips'), old = new Map([...box.children].map((b) => [b.dataset.about, b]));
+  list.forEach((m, i) => {
+    let b = old.get(m.uid); old.delete(m.uid);
+    if (!b) { b = document.createElement('button'); b.type = 'button'; b.className = 'chip'; b.dataset.about = m.uid; }
+    if (b.textContent !== m.name) b.textContent = m.name;
+    b.setAttribute('aria-pressed', m.uid === S.about);
+    if (box.children[i] !== b) box.insertBefore(b, box.children[i] || null);
+  });
+  old.forEach((b) => b.remove());
+}
+
+// Only when it changed: Safari drops a tap if the text under the finger is replaced mid-tap.
+function put(id, text) { if ($(id).textContent !== text) $(id).textContent = text; }
 function render() {
   const g = S.group, ph = now(), opens = dayLabel(g.revealAt), left = daysLeft(Date.now(), g.lockAt);
-  $('groupTitle').textContent = g.name;
-  $('groupSub').textContent = ph === 'opened' ? `${g.year} · Opened` : ph === 'closed' ? `${g.year} · Opens ${opens}`
-    : `${g.year} · Write until ${lastDayLabel(g.lockAt)} (${left} day${left === 1 ? '' : 's'})`;
-  $('meBtn').textContent = (person(S.user.uid)?.name || '?')[0].toUpperCase();
-  $('sealTag').textContent = ph === 'opened' ? 'Opened' : `Sealed until ${opens}`;
-  $('code').textContent = g.code;
+  put('groupTitle', g.name);
+  put('groupSub', ph === 'opened' ? `${g.year} · Opened` : ph === 'closed' ? `${g.year} · Opens ${opens}`
+    : `${g.year} · Write until ${lastDayLabel(g.lockAt)} (${left} day${left === 1 ? '' : 's'})`);
+  put('meBtn', [...(person(S.user.uid)?.name || '?')][0].toUpperCase());
+  put('sealTag', ph === 'opened' ? 'Opened' : `Sealed until ${opens}`);
+  put('code', g.code);
   $('openText').placeholder = `In ${g.year}…`;
   $('openForm').hidden = ph !== 'writing';
 
@@ -131,7 +186,7 @@ function render() {
   if (!list.some((m) => m.uid === S.about)) S.about = list.length === 1 ? list[0].uid : '';
   $('sealedForm').hidden = ph !== 'writing' || !list.length;
   $('sealedText').placeholder = S.about ? `In ${g.year}, ${nameOf(S.about)} will…` : 'Pick a person first';
-  fill('aboutChips', list.map((m) => `<button type="button" class="chip" data-about="${esc(m.uid)}" aria-pressed="${m.uid === S.about}">${esc(m.name)}</button>`).join(''));
+  chips(list);
 
   if (S.open) fill('openList', newestFirst(S.open).map((p) => row(p, 'open')).join('') || '<p class="empty">No predictions yet.</p>');
   if (S.sealed) {
@@ -148,26 +203,64 @@ function render() {
 }
 
 /* ---- writing ---- */
+// Predictions on their way to the server, kept on the device so a refusal after a reload isn't silent.
+const unsent = {
+  all(uid) { try { return JSON.parse(ls.get('unsent:' + uid) || '[]'); } catch { return []; } },
+  add(uid, e) { ls.set('unsent:' + uid, JSON.stringify([...unsent.all(uid), e])); },
+  drop(uid, id) { const rest = unsent.all(uid).filter((e) => e.id !== id); ls.set('unsent:' + uid, rest.length ? JSON.stringify(rest) : ''); },
+};
+// Refused: put the words back in their box, or show them if there's no box for them.
+async function giveBack(uid, e) {
+  const room = await store.canWrite(uid, e.code);
+  if (S.user?.uid !== uid || S.leaving) return; // still listed as unsent: they get it next time
+  unsent.drop(uid, e.id);
+  if (!room || ls.get(draftKey(e.kind, e.code))) { lost.push(e.text); showLost(); return; }
+  ls.set(draftKey(e.kind, e.code), e.text);
+  if (S.code === e.code) { $(e.kind + 'Text').value = e.text; if (e.about) S.about = e.about; show(); }
+  toast('Not saved. Try again.');
+}
+const sending = new Set(); // sent since this page opened: send() deals with these itself
+async function checkUnsent(uid) {
+  for (const e of unsent.all(uid)) {
+    if (sending.has(e.id)) continue;
+    try { if (await store.arrived(e)) unsent.drop(uid, e.id); else await giveBack(uid, e); }
+    catch (x) { // no connection, so it can't tell yet
+      console.warn(x);
+      if (S.user?.uid === uid) setTimeout(() => { if (S.user?.uid === uid) checkUnsent(uid); }, 10e3);
+      return;
+    }
+  }
+}
+
 function send(kind) {
   const box = $(kind + 'Text'), text = cleanText(box.value, 500), code = S.code, about = S.about;
   if (kind === 'sealed' && !about) { toast('Pick who it’s about.'); return; }
   if (!text) { box.focus(); return; }
-  box.value = ''; ls.set(`draft:${kind}:${code}`, '');
-  const job = kind === 'open' ? store.addOpen(S.user.uid, code, text) : store.addSealed(S.user.uid, code, about, text);
+  const uid = S.user.uid, id = store.newId(), entry = { id, code, kind, about: kind === 'sealed' ? about : '', text };
+  box.value = ''; ls.set(draftKey(kind, code), '');
+  unsent.add(uid, entry); sending.add(id);
+  const job = kind === 'open' ? store.addOpen(uid, code, id, text) : store.addSealed(uid, code, id, about, text);
   if (!navigator.onLine) toast('Offline. It will send when you’re back.');
-  job.catch((e) => { // refused: give the words back
-    console.warn(e);
-    if (S.code === code && !box.value) { box.value = text; ls.set(`draft:${kind}:${code}`, text); }
-    toast('Not saved. Try again.');
-  });
+  job.then(() => unsent.drop(uid, id), (e) => { console.warn(e); giveBack(uid, entry); });
 }
 for (const kind of ['open', 'sealed']) {
   $(kind + 'Form').addEventListener('submit', (e) => { e.preventDefault(); send(kind); });
-  $(kind + 'Text').addEventListener('input', (e) => ls.set(`draft:${kind}:${S.code}`, e.target.value));
+  $(kind + 'Text').addEventListener('input', (e) => ls.set(draftKey(kind, S.code), e.target.value));
 }
 const failed = (e) => { console.warn(e); toast('Not saved. Try again.'); };
 
-function editSheet(kind, id) {
+// A refused edit comes back with the typed words.
+function saveText(kind, id, text) {
+  const { code } = S, { uid } = S.user;
+  store.change(code, kind, id, { text }).catch((e) => {
+    failed(e);
+    if (S.user?.uid !== uid) return;
+    if (S.code === code && $('backdrop').hidden && S.group && now() === 'writing' && S[kind]?.some((x) => x.id === id)) editSheet(kind, id, text);
+    else { lost.push(text); showLost(); }
+  });
+}
+
+function editSheet(kind, id, typed) {
   const p = S[kind]?.find((x) => x.id === id);
   if (!p) return;
   const ph = now(), canText = ph === 'writing', canJudge = kind === 'open' || ph === 'opened';
@@ -175,10 +268,10 @@ function editSheet(kind, id) {
   const pick = (r, label) => `<button type="button" class="btn" data-act="judge" data-kind="${kind}" data-id="${esc(id)}" data-r="${r}" aria-pressed="${p.result === r}">${label}</button>`;
   sheet(`<form data-form="edit" data-kind="${kind}" data-id="${esc(id)}">
     ${kind === 'sealed' ? `<h2>About ${esc(nameOf(p.about))}</h2>` : ''}
-    ${canText ? `<textarea name="text" rows="4" maxlength="500" aria-label="Prediction">${esc(p.text)}</textarea>` : `<p>${esc(p.text)}</p>`}
+    ${canText ? `<textarea name="text" rows="4" maxlength="500" aria-label="Prediction">${esc(typed ?? p.text)}</textarea>` : `<p>${esc(p.text)}</p>`}
     ${canJudge ? `<div class="two seg">${pick('yes', 'Came true')}${pick('no', 'Didn’t')}</div>` : ''}
     ${canText ? `<div class="two"><button type="button" class="btn bad" data-act="delete" data-kind="${kind}" data-id="${esc(id)}">Delete</button><button class="btn main">Save</button></div>`
-    : '<button type="button" class="btn" data-act="close">Close</button>'}</form>`);
+    : '<button type="button" class="btn" data-act="close">Close</button>'}</form>`, 'Prediction');
 }
 
 /* ---- sign-in and account ---- */
@@ -193,6 +286,8 @@ function emailSheet(mode) {
     <div class="two"><button class="link" data-act="${make ? 'email' : 'emailCreate'}">${make ? 'Sign in instead' : 'Create account'}</button>${make ? '' : '<button class="link" data-act="forgot">Forgot password</button>'}</div>`);
 }
 
+async function leave() { S.leaving = true; closeSheet(); show(); await store.signOut(); }
+
 const ACT = {
   google: (b) => busy(b, () => store.google().catch((e) => {
     if (!/popup-closed|cancelled-popup/.test(e.code)) toast(errText(e));
@@ -204,11 +299,15 @@ const ACT = {
     if (!email) { err.textContent = 'Type your email first.'; return; }
     busy(b, () => store.resetPassword(email).then(() => toast('Reset email sent. Check spam too.'), (e) => { err.textContent = errText(e); }));
   },
-  startBack: () => { if (S.codes.length) { S.starting = false; ls.set('invite', ''); $('joinCode').value = ''; enter(S.codes.includes(S.code) ? S.code : S.codes[0]); } else store.signOut(); },
+  startBack: (b) => { if (S.codes.length) { S.starting = false; ls.set('invite', ''); $('joinCode').value = ''; if (S.codes.includes(S.code)) enter(S.code); else enterAny(); } else return ACT.signOut(b); },
   account: () => sheet(`<form data-form="rename"><h2>Account</h2><label>Your name in this group<input name="name" maxlength="30" required value="${esc(person(S.user.uid)?.name)}"></label>
     <button class="btn main">Save</button></form><button class="btn" data-act="signOut">Sign out</button>
     <p class="soft" style="font-size:13px">${esc(S.user.email || '')}<br>Version ${BUILD}</p>`),
-  signOut: () => { closeSheet(); store.signOut(); },
+  signOut: (b) => busy(b, async () => {
+    if (await store.allSent()) { await leave(); return; }
+    sheet('<h2>Not everything is saved</h2><p>Some predictions haven’t been sent yet. Sign out now and they may be lost.</p><div class="two"><button class="btn" data-act="close">Cancel</button><button class="btn bad" data-act="leave">Sign out</button></div>');
+  }),
+  leave: (b) => busy(b, leave),
   groups: () => sheet(`<h2>Groups</h2>${S.codes.map((c) => `<button class="btn" data-act="enter" data-code="${esc(c)}">${c === S.code ? esc(S.group.name) + ' ✓' : esc(ls.get('name:' + c) || c)}</button>`).join('')}
     <button class="link" data-act="another">Join or start another</button>`),
   enter: (b) => { closeSheet(); if (b.dataset.code !== S.code) enter(b.dataset.code); },
@@ -225,6 +324,8 @@ const ACT = {
   edit: (b) => editSheet(b.dataset.kind, b.dataset.id),
   judge: (b) => {
     const { kind, id, r } = b.dataset, p = S[kind].find((x) => x.id === id);
+    const text = cleanText(b.form.elements.text?.value, 500);
+    if (p && text && text !== p.text) saveText(kind, id, text); // words changed in the same sheet
     if (p) store.change(S.code, kind, id, { result: p.result === r ? '' : r }).catch(failed);
     closeSheet();
   },
@@ -262,7 +363,7 @@ $('sheet').addEventListener('submit', (e) => {
     if (name) { store.rename(S.user.uid, S.code, name).catch(failed); closeSheet(); }
   } else if (kind === 'edit') {
     const text = cleanText(v('text'), 500);
-    if (text) { store.change(S.code, f.dataset.kind, f.dataset.id, { text }).catch(failed); closeSheet(); }
+    if (text) { closeSheet(); saveText(f.dataset.kind, f.dataset.id, text); }
   }
 });
 
@@ -278,8 +379,9 @@ function startForm(id, job) {
 }
 function landed(code, tab) {
   ls.set('invite', ''); $('joinCode').value = ''; $('groupName').value = '';
-  S.starting = false; setTab(tab);
-  if (S.code !== code || !S.group) enter(code); else show();
+  S.starting = false; setTab(tab); S.denied.delete(code);
+  if (!S.codes.includes(code)) S.codes = [...S.codes, code];
+  enter(code);
 }
 startForm('joinForm', async (name) => {
   const code = cleanCode($('joinCode').value);
@@ -306,7 +408,7 @@ async function checkBuild() {
 }
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') { touched = false; return; }
-  if (S.group && S.user) show(); // the day may have changed
+  if (S.group && S.user) { show(); watching?.recheck(); } // the day may have changed
   checkBuild();
 });
 setTab('open');
