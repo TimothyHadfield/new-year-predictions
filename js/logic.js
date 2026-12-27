@@ -149,3 +149,9 @@ export const STARTERS = {
     'Our family will take a trip to ', 'The next new pet will be ', 'The S&P 500 will end the year up ', 'AI will be able to ', 'Everyone will be talking about '],
   sealed: ['Will be living in ', 'Will start working at ', 'Will finally ', 'Will quit ', 'Will buy ', 'Will get really into ', 'Will be dating ', 'Will travel to ', 'Will break ', 'By December, will be able to '],
 };
+
+// Kept until the new screens replace it.
+export function score(list, uid) {
+  const judged = list.filter((p) => p.by === uid && p.result);
+  return { right: judged.filter((p) => p.result === 'yes').length, total: judged.length };
+}
