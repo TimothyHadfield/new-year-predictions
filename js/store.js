@@ -5,10 +5,11 @@ import {
   createUserWithEmailAndPassword, signInWithEmailAndPassword, updateProfile, sendPasswordResetEmail,
 } from 'https://www.gstatic.com/firebasejs/12.16.0/firebase-auth.js';
 import {
-  initializeFirestore, persistentLocalCache, connectFirestoreEmulator, doc, collection, query, where, onSnapshot,
-  getDoc, setDoc, updateDoc, writeBatch, serverTimestamp, Timestamp, arrayUnion, increment,
+  initializeFirestore, persistentLocalCache, persistentMultipleTabManager, connectFirestoreEmulator, doc, collection, query, where, onSnapshot,
+  getDoc, getDocFromServer, setDoc, updateDoc, writeBatch, serverTimestamp, Timestamp, arrayUnion, increment,
+  waitForPendingWrites, terminate, clearIndexedDbPersistence,
 } from 'https://www.gstatic.com/firebasejs/12.16.0/firebase-firestore.js';
-import { newCode, yearFor, lockFor, revealFor } from './logic.js';
+import { newCode, yearFor, lockFor, revealFor } from './logic.js?v=2026-12-26.2';
 
 const EMU = ['localhost', '127.0.0.1'].includes(location.hostname) && new URLSearchParams(location.search).has('emu');
 const app = initializeApp({
@@ -20,7 +21,7 @@ const app = initializeApp({
 });
 const auth = getAuth(app);
 let db;
-try { db = initializeFirestore(app, EMU ? {} : { localCache: persistentLocalCache() }); }
+try { db = initializeFirestore(app, { localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }) }); }
 catch { db = initializeFirestore(app, {}); }
 if (EMU) {
   connectAuthEmulator(auth, 'http://127.0.0.1:9193', { disableWarnings: true });
@@ -29,7 +30,18 @@ if (EMU) {
 
 /* ---- sign-in ---- */
 export const onUser = (cb) => onAuthStateChanged(auth, cb);
-export const signOut = () => fbSignOut(auth);
+// True once everything written here has reached the server (sent or refused).
+const settled = (wait) => Promise.race([
+  waitForPendingWrites(db).then(() => true, () => false),
+  new Promise((r) => { setTimeout(r, wait, false); }),
+]);
+export const allSent = () => settled(3000);
+// Leaves nothing of this person's on the device, then starts the page fresh.
+export async function signOut() {
+  await fbSignOut(auth);
+  try { await terminate(db); await clearIndexedDbPersistence(db); } catch (e) { console.warn(e); } // another tab still has it open
+  location.reload();
+}
 // Call straight from a tap: iPhone blocks the popup after any await.
 export const google = () => signInWithPopup(auth, new GoogleAuthProvider());
 export const emailSignIn = (email, pw) => signInWithEmailAndPassword(auth, email, pw);
@@ -48,6 +60,7 @@ const newMember = (name) => ({ name, sealed: 0, removed: false, joinedAt: server
 export function watchMyGroups(uid, cb, fail) {
   return onSnapshot(userRef(uid), { includeMetadataChanges: true }, (s) => {
     if (!s.exists() && s.metadata.fromCache) return; // not known yet: don't flash "join a group"
+    if (s.metadata.hasPendingWrites) return; // joining isn't on the server yet: listening now would be refused for good
     cb(s.exists() ? s.data().groups : []);
   }, fail);
 }
@@ -84,47 +97,68 @@ export async function joinGroup(uid, code, myName) {
 const ms = (t) => (t ? t.toMillis() : Date.now());
 const pred = (d) => { const x = d.data({ serverTimestamps: 'estimate' }); return { id: d.id, ...x, createdAt: ms(x.createdAt) }; };
 
-// on(part, value) with part = group | members | open | sealed. Returns a stop function.
+// on(part, value) with part = group | members | open | sealed. Returns { stop, recheck }.
 export function watchGroup(uid, code, on, fail) {
   const stops = [];
-  let sealedMode = '', stopSealed = null, timer = null, stopped = false;
+  let sealedMode = '', stopSealed = null, timer = null, stopped = false, revealAt = Infinity, holdUntil = 0;
   const col = (n) => collection(db, 'groups', code, n);
-  function sealed(revealAt) {
+  function sealed() {
     if (stopped) return;
     clearTimeout(timer);
-    const mode = Date.now() >= revealAt ? 'all' : 'mine';
+    const mode = Date.now() >= Math.max(revealAt, holdUntil) ? 'all' : 'mine';
     if (mode !== sealedMode) {
       sealedMode = mode;
       if (stopSealed) stopSealed();
       const q = mode === 'all' ? col('sealed') : query(col('sealed'), where('by', '==', uid));
-      stopSealed = onSnapshot(q, (s) => on('sealed', s.docs.map(pred)), fail);
+      stopSealed = onSnapshot(q, (s) => on('sealed', s.docs.map(pred)), (e) => {
+        if (mode !== 'all' || e.code !== 'permission-denied') { fail(e); return; }
+        holdUntil = Date.now() + 60e3; // this device's clock is fast: show your own and ask again in a minute
+        sealed();
+      });
     }
     // Left open over midnight on the day: open them without a reload.
-    if (mode === 'mine') timer = setTimeout(() => sealed(revealAt), Math.min(revealAt - Date.now() + 2000, 6 * 3600e3));
+    if (mode === 'mine') timer = setTimeout(sealed, Math.min(Math.max(revealAt, holdUntil) - Date.now() + 2000, 6 * 3600e3));
   }
   stops.push(onSnapshot(groupRef(code), (s) => {
     if (!s.exists()) return;
     const g = s.data({ serverTimestamps: 'estimate' });
     const group = { code, ...g, lockAt: ms(g.lockAt), revealAt: ms(g.revealAt) };
+    revealAt = group.revealAt;
     on('group', group);
-    sealed(group.revealAt);
+    sealed();
   }, fail));
   stops.push(onSnapshot(col('members'), (s) => on('members', s.docs.map((d) => {
     const x = d.data({ serverTimestamps: 'estimate' });
     return { uid: d.id, ...x, joinedAt: ms(x.joinedAt) };
   }).sort((a, b) => a.joinedAt - b.joinedAt)), fail));
   stops.push(onSnapshot(col('open'), (s) => on('open', s.docs.map(pred)), fail));
-  return () => { stopped = true; clearTimeout(timer); stops.forEach((f) => f()); if (stopSealed) stopSealed(); };
+  return {
+    stop() { stopped = true; clearTimeout(timer); stops.forEach((f) => f()); if (stopSealed) stopSealed(); },
+    recheck() { if (revealAt < Infinity) sealed(); }, // a sleeping phone's timers don't run
+  };
 }
 
 /* ---- predictions. These resolve when the server has them; the screen updates at once. ---- */
 const stamps = () => ({ result: '', createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
-export const addOpen = (uid, code, text) => setDoc(doc(collection(db, 'groups', code, 'open')), { by: uid, text, ...stamps() });
-export function addSealed(uid, code, about, text) {
+export const newId = () => doc(collection(db, 'groups')).id;
+export const addOpen = (uid, code, id, text) => setDoc(doc(db, 'groups', code, 'open', id), { by: uid, text, ...stamps() });
+export function addSealed(uid, code, id, about, text) {
   const b = writeBatch(db);
-  b.set(doc(collection(db, 'groups', code, 'sealed')), { by: uid, about, text, ...stamps() });
+  b.set(doc(db, 'groups', code, 'sealed', id), { by: uid, about, text, ...stamps() });
   b.update(memberRef(code, uid), { sealed: increment(1) });
   return b.commit();
+}
+// After a reload: did a queued prediction arrive? Waits for the queue. Throws if the server can't be asked.
+export async function arrived({ code, kind, id }) {
+  await waitForPendingWrites(db);
+  try { return (await getDocFromServer(doc(db, 'groups', code, kind, id))).exists(); }
+  catch (e) { if (e.code === 'permission-denied') return false; throw e; } // what the rules say for a sealed one that isn't there
+}
+export async function canWrite(uid, code) {
+  try {
+    const [g, me] = await Promise.all([getDoc(groupRef(code)), getDoc(memberRef(code, uid))]);
+    return Date.now() < ms(g.data().lockAt) && me.data().removed === false;
+  } catch { return false; }
 }
 export const change = (code, kind, id, fields) => updateDoc(doc(db, 'groups', code, kind, id), { ...fields, updatedAt: serverTimestamp() });
 export function remove(uid, code, kind, id) {
