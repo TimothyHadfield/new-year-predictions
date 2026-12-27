@@ -28,8 +28,13 @@ _Last updated 2026-12-26. Read `direction.md` first (Tim's intent), then this._
 - The browser test takes 2 to 4 minutes; a slow machine can time out one sign-up.
 - Guests see the same Public list: `#publicPane` is moved between `#guest` and `#panes`.
 
+- Live test account and group: `private/claude-test.json`, group "claude-test" (23JKQX). Never test in the family's group.
+
+## Verified 2026-12-26 (build 2026-12-26.3)
+- Emulators: rules 440/440, two-person browser test 239/239, `rate.emulator.mjs`. Live site: email sign-up, new group, a general prediction, Claude joining and rating it, all at 393 px.
+
 ## NOT verified
-- Google sign-in, the share menu and a real iPhone. All browser checks used Safari's engine at 393 and 320 px and Chrome at 1440 px, against the emulators.
+- Sealing on the real server (emulator only: the live test group has one person). Google sign-in, the share menu and a real iPhone. All browser checks used Safari's engine at 393 and 320 px and Chrome at 1440 px, against the emulators.
 - Two people sealing about each other in the same second on the real server (the emulator refuses one; the app gives the words back).
 - An edit made offline that is refused after a reload is lost.
 - Sealed counts are self-reported by each device. Tim, as project owner, could read everything in the Firebase console (he was told).
