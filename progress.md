@@ -1,6 +1,6 @@
 # New Year Predictions — progress
 
-_Last updated 2026-12-26. Read `direction.md` first (Tim's intent), then this._
+_Last updated 2026-12-30. Read `direction.md` first (Tim's intent), then this._
 
 ## START HERE
 - Live: https://timothyhadfield.github.io/new-year-predictions/ (build = `js/version.js`). Firebase console: https://console.firebase.google.com/project/family-predictions-th
@@ -33,7 +33,14 @@ _Last updated 2026-12-26. Read `direction.md` first (Tim's intent), then this._
 ## Verified 2026-12-26 (build 2026-12-26.3)
 - Emulators: rules 440/440, two-person browser test 239/239, `rate.emulator.mjs`. Live site: email sign-up, new group, a general prediction, Claude joining and rating it, all at 393 px.
 
+## Fixed 2026-12-30 (build 2026-12-30.1; from a new-user test)
+- **Google button stayed grey ~9 s** after closing Google's window (Firebase's own wait): it works again as soon as the page is back in front.
+- **Spinner forever when Google's Firebase files can't load:** `store.js` is now loaded by `import()` at the bottom of `app.js`, so the page runs without it: "Couldn't load. Check your connection." + Try again + the public list (also after 12 s when the files just hang).
+- **Back** closes the open panel, the signed-out public list, or "Join or start another", instead of leaving (`LAYERS`, `opened()`). One history entry per layer; closing with a button leaves its entry and Back skips it. Tabs are not layers. A new panel or screen only needs a line in `LAYERS` and `opened()`.
+- `node tests/entry.mjs` (no emulator, both engines): 30/30; 5 failures on the old page. Two-person test 239/239 again.
+
 ## NOT verified
+- Back on a real iPhone (edge swipe), and the Google button with a real sign-in finished after a cancelled one.
 - Sealing on the real server (emulator only: the live test group has one person). Google sign-in, the share menu and a real iPhone. All browser checks used Safari's engine at 393 and 320 px and Chrome at 1440 px, against the emulators.
 - Two people sealing about each other in the same second on the real server (the emulator refuses one; the app gives the words back).
 - An edit made offline that is refused after a reload is lost.

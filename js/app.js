@@ -1,12 +1,12 @@
 // Screens and events. Lists re-render; the writing boxes never do (so the keyboard and typed text stay put).
-import { BUILD } from './version.js?v=2026-12-26.3';
-import * as store from './store.js?v=2026-12-26.3';
+import { BUILD } from './version.js?v=2026-12-30.1';
 import {
   esc, cleanCode, cleanText, phase, dayLabel, lastDayLabel, daysLeft, groupByAbout, CATS, catOf, guessCat, parseList, tally, outcome, ratingOf, standings, recap, arrange,
   STARTERS, RATER, agreeOpen, truthOpen, vague,
-} from './logic.js?v=2026-12-26.3';
+} from './logic.js?v=2026-12-30.1';
 
 const $ = (id) => document.getElementById(id);
+let store; // js/store.js, loaded at the bottom: if Google's files can't load, this page still runs and says so
 const ls = {
   get(k) { try { return localStorage.getItem('nyp:v1:' + k) || ''; } catch { return ''; } },
   set(k, v) { try { v ? localStorage.setItem('nyp:v1:' + k, v) : localStorage.removeItem('nyp:v1:' + k); } catch { /* storage blocked */ } },
@@ -35,6 +35,7 @@ function sheet(html, label) {
   if ($('backdrop').hidden) sheetFrom = document.activeElement;
   el.innerHTML = html; el.scrollTop = 0; el.setAttribute('aria-label', label || el.querySelector('h2')?.textContent || '');
   $('backdrop').hidden = false; behind(true); el.focus({ preventScroll: true });
+  opened();
 }
 function closeSheet() {
   $('backdrop').hidden = true; $('sheet').innerHTML = ''; behind(false);
@@ -42,6 +43,24 @@ function closeSheet() {
   sheetFrom = null;
   showLost();
 }
+/* Back closes what's open instead of leaving the site: one history entry per open layer.
+   Closing with a button leaves its entry behind, and Back skips those. */
+const LAYERS = [ // top first
+  [() => !$('backdrop').hidden, () => closeSheet()],
+  [() => S.guest && !S.user, () => ACT.guestBack()],
+  [() => S.starting && S.codes?.length, () => ACT.startBack()],
+];
+const layers = () => LAYERS.filter(([on]) => on()).length;
+let depth = history.state?.depth || 0;
+function opened() { if (layers() > depth) history.pushState({ depth: ++depth }, ''); }
+addEventListener('popstate', (e) => {
+  const to = e.state?.depth || 0, back = to < depth;
+  depth = to;
+  if (!back) return;
+  const n = layers() - to;
+  if (n <= 0) { history.back(); return; }
+  for (let i = 0; i < n; i++) LAYERS.find(([on]) => on())?.[1]();
+});
 // Words that couldn't be saved and have no box to go back into.
 let lost = [];
 function showLost() {
@@ -76,7 +95,7 @@ async function busy(btn, job) { if (btn.disabled) return; btn.disabled = true; t
 
 /* ---- which screen ---- */
 function show() {
-  const id = S.user === null || S.leaving ? 'loading' : !S.user ? (S.guest ? 'guest' : 'welcome') : !S.codes ? 'loading'
+  const id = S.leaving || (S.user === null && !S.guest) ? 'loading' : !S.user ? (S.guest ? 'guest' : 'welcome') : !S.codes ? 'loading'
     : (S.starting || !S.codes.length) ? 'start' : (S.group && S.members ? 'group' : 'loading');
   for (const s of SCREENS) $(s).hidden = s !== id;
   const home = id === 'guest' ? $('guest') : $('panes'); // one public list, shown in either place
@@ -97,8 +116,10 @@ function reset() {
   Object.assign(S, { denied: new Set(), codes: null, code: '', starting: false, about: '', catPicked: false, guest: false, ...NONE });
 }
 
-store.onUser((u) => {
+const start = () => store.onUser((u) => {
+  const guest = S.guest && !u; // already reading the public list when a slow connection came through
   reset(); closeSheet();
+  S.guest = guest;
   S.user = u || false;
   if (u) {
     checkUnsent(u.uid);
@@ -115,6 +136,12 @@ store.onUser((u) => {
   }
   show();
 });
+
+/* No connection to Google: say so, and still offer the public list. */
+function noStore() {
+  if (S.user !== null || $('loading').querySelector('p')) return;
+  $('loading').innerHTML = '<p class="soft">Couldn’t load. Check your connection.</p><div class="stack"><button class="btn main" data-act="reload">Try again</button><button class="link" data-act="guest">See public predictions</button></div>';
+}
 
 const enterAny = () => enter(S.codes.includes(ls.get('last')) ? ls.get('last') : S.codes[S.codes.length - 1]);
 // This group won't open for you (you were removed): leave it and carry on with the others.
@@ -377,9 +404,14 @@ function emailSheet(mode) {
 async function leave() { S.leaving = true; closeSheet(); show(); await store.signOut(); }
 
 const ACT = {
-  google: (b) => busy(b, () => store.google().catch((e) => {
-    if (!/popup-closed|cancelled-popup/.test(e.code)) toast(errText(e));
-  })),
+  // Firebase takes about 9 s to notice a closed Google window, so the button works again as soon as you're back here.
+  google: (b) => {
+    const back = () => { if (document.visibilityState === 'visible') b.disabled = false; };
+    addEventListener('focus', back); document.addEventListener('visibilitychange', back);
+    return busy(b, () => store.google().catch((e) => {
+      if (!/popup-closed|cancelled-popup/.test(e.code)) toast(errText(e));
+    })).finally(() => { removeEventListener('focus', back); document.removeEventListener('visibilitychange', back); });
+  },
   email: () => emailSheet('signin'),
   emailCreate: () => emailSheet('create'),
   forgot: (b) => {
@@ -399,7 +431,7 @@ const ACT = {
   groups: () => sheet(`<h2>Groups</h2>${S.codes.map((c) => `<button class="btn" data-act="enter" data-code="${esc(c)}">${c === S.code ? esc(S.group.name) + ' ✓' : esc(ls.get('name:' + c) || c)}</button>`).join('')}
     <button class="link" data-act="another">Join or start another</button>`),
   enter: (b) => { closeSheet(); if (b.dataset.code !== S.code) enter(b.dataset.code); },
-  another: () => { closeSheet(); S.starting = true; show(); },
+  another: () => { closeSheet(); S.starting = true; show(); opened(); },
   why: () => sheet(`<h2>Who can see these?</h2><p>Only you, until ${dayLabel(S.group.revealAt)}. Then the whole group sees them all.</p><p class="soft">The group can see how many you sealed, not who they’re about.</p><button class="btn" data-act="close">OK</button>`),
   share: async () => {
     const url = `${location.origin}${location.pathname}?join=${S.code}`;
@@ -422,9 +454,10 @@ const ACT = {
     closeSheet(); box.dispatchEvent(new Event('input')); box.focus(); box.setSelectionRange(box.value.length, box.value.length);
   },
   paste: pasteSheet,
-  guest: () => { S.guest = true; show(); loadPublic(); },
+  guest: () => { S.guest = true; show(); loadPublic(); opened(); },
   guestBack: () => { S.guest = false; show(); },
   publicAgain: loadPublic,
+  reload: () => location.reload(),
   publicCat: (b) => { S.pubCat = b.dataset.id; $('publicBox').scrollTop = 0; renderPublic(); },
   judge: (b) => {
     const { kind, id, r } = b.dataset, p = S[kind].find((x) => x.id === id);
@@ -530,3 +563,5 @@ document.addEventListener('visibilitychange', () => {
 });
 setTab('open');
 checkBuild();
+const slow = setTimeout(noStore, 12e3); // some networks drop the files without ever refusing them
+import('./store.js?v=2026-12-30.1').then((m) => { clearTimeout(slow); $('loading').innerHTML = '<div class="spin"></div>'; store = m; start(); }).catch((e) => { console.warn(e); noStore(); });

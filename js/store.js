@@ -9,7 +9,7 @@ import {
   getDoc, getDocFromServer, setDoc, updateDoc, writeBatch, serverTimestamp, Timestamp, arrayUnion, increment,
   waitForPendingWrites, terminate, clearIndexedDbPersistence,
 } from 'https://www.gstatic.com/firebasejs/12.16.0/firebase-firestore.js';
-import { newCode, yearFor, lockFor, revealFor } from './logic.js?v=2026-12-26.3';
+import { newCode, yearFor, lockFor, revealFor } from './logic.js?v=2026-12-30.1';
 
 const EMU = ['localhost', '127.0.0.1'].includes(location.hostname) && new URLSearchParams(location.search).has('emu');
 const app = initializeApp({
