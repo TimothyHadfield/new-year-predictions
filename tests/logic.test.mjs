@@ -100,6 +100,10 @@ assert.ok(!L.vague('Gas hits $5, more than now') && !L.vague('Mom moves to Provo
 const yr = { year: 2027, lockAt: lock, revealAt: open }, JAN1 = Date.UTC(2027, 0, 1, 7);
 assert.deepEqual([L.truthOpen(yr, JAN1 - 1, 'open'), L.truthOpen(yr, JAN1, 'open'), L.truthOpen(yr, open - 1, 'sealed'), L.truthOpen(yr, open, 'sealed')], [false, true, false, true]);
 assert.deepEqual([L.agreeOpen(yr, lock + 7 * 864e5 - 1), L.agreeOpen(yr, lock + 7 * 864e5)], [true, false]);
+// the next moment a page left open has to redraw
+const next = (t) => L.nextChangeAt(yr, t);
+assert.deepEqual([next(JAN1 - 1), next(JAN1), next(lock), next(lock + 7 * 864e5), next(open)], [JAN1, lock, lock + 7 * 864e5, open, Infinity]);
+assert.equal(L.nextChangeAt({ year: 2027, lockAt: open, revealAt: open }, open - 1), open, 'a December group: writing closes as it opens');
 // the public file: every entry complete and sourced
 const { readFileSync } = await import('node:fs');
 const pub = JSON.parse(readFileSync(new URL('../data/public-2027.json', import.meta.url), 'utf8'));

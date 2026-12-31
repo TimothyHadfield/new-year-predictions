@@ -1,9 +1,9 @@
 // Screens and events. Lists re-render; the writing boxes never do (so the keyboard and typed text stay put).
-import { BUILD } from './version.js?v=2026-12-31.1';
+import { BUILD } from './version.js?v=2026-12-31.2';
 import {
   esc, cleanCode, cleanText, phase, dayLabel, lastDayLabel, daysLeft, groupByAbout, CATS, catOf, guessCat, parseList, liveVotes, tally, outcome, ratingOf, standings, recap, arrange,
-  STARTERS, RATER, agreeOpen, truthOpen, vague,
-} from './logic.js?v=2026-12-31.1';
+  STARTERS, RATER, agreeOpen, truthOpen, nextChangeAt, vague,
+} from './logic.js?v=2026-12-31.2';
 
 const $ = (id) => document.getElementById(id);
 let store; // js/store.js, loaded at the bottom: if Google's files can't load, this page still runs and says so
@@ -11,7 +11,7 @@ const ls = {
   get(k) { try { return localStorage.getItem('nyp:v1:' + k) || ''; } catch { return ''; } },
   set(k, v) { try { v ? localStorage.setItem('nyp:v1:' + k, v) : localStorage.removeItem('nyp:v1:' + k); } catch { /* storage blocked */ } },
 };
-const NONE = { group: null, members: null, open: null, sealed: null, votes: [], ratings: [], live: [] }; // live = the votes that still count
+const NONE = { group: null, members: null, open: null, sealed: null, votes: null, ratings: [], live: [] }; // votes: null until they arrive; live = the ones that still count
 const S = { user: null, leaving: false, guest: false, denied: new Set(), codes: null, code: '', starting: false, tab: 'open', about: '', catPicked: false, pub: null, pubCat: '', ...NONE };
 let stopGroups = null, watching = null;
 const SCREENS = ['loading', 'welcome', 'guest', 'start', 'group'];
@@ -94,6 +94,7 @@ const errText = (e) => ERR[e?.code] || ERR[e?.message] || 'That didn’t work. T
 async function busy(btn, job) { if (btn.disabled) return; btn.disabled = true; try { await job(); } finally { btn.disabled = false; } }
 
 /* ---- which screen ---- */
+let turn;
 function show() {
   const id = S.leaving || (S.user === null && !S.guest) ? 'loading' : !S.user ? (S.guest ? 'guest' : 'welcome') : !S.codes ? 'loading'
     : (S.starting || !S.codes.length) ? 'start' : (S.group && S.members ? 'group' : 'loading');
@@ -105,7 +106,11 @@ function show() {
     if (!$('joinCode').value && ls.get('invite')) $('joinCode').value = ls.get('invite');
     $('startBack').textContent = S.codes.length ? 'Back' : 'Sign out';
   }
-  if (id === 'group') render();
+  clearTimeout(turn);
+  if (id !== 'group') return;
+  render();
+  // Left open past a date: redraw then. At most a day ahead: a longer timer overflows and fires at once.
+  turn = setTimeout(show, Math.min(nextChangeAt(S.group, Date.now()) - Date.now(), 864e5));
 }
 
 function clearLists() { for (const id of ['openList', 'sealedList', 'peopleList', 'aboutChips']) { $(id).innerHTML = ''; delete $(id).dataset.html; } }
@@ -166,8 +171,10 @@ function enter(code) {
   watching = store.watchGroup(S.user.uid, code, (part, value) => {
     if (S.code !== code) return;
     if (part === 'members' && value.find((m) => m.uid === S.user.uid)?.removed) { drop(code); return; }
+    const first = part === 'votes' && !S.votes;
     S[part] = value;
-    S.live = liveVotes(S.votes, [...(S.open || []), ...(S.sealed || [])], S.ratings);
+    S.live = liveVotes(S.votes || [], [...(S.open || []), ...(S.sealed || [])], S.ratings);
+    if (first) for (const b of $('sheet').querySelectorAll('[data-act=judge]')) { b.disabled = false; b.setAttribute('aria-pressed', myVote(b.dataset.id).truth === b.dataset.r); }
     if (part === 'group') ls.set('name:' + code, value.name);
     show();
   }, (e) => {
@@ -189,6 +196,7 @@ function setTab(tab) {
 const RESULT = { yes: '<span class="yes">Came true</span>', no: '<span class="no">Didn’t</span>', '': '' };
 const said = (t, yes, no) => [t.yes && `${t.yes} ${yes}`, t.no && `${t.no} ${no}`].filter(Boolean).join(' · ');
 const NO_VOTE = { agree: '', truth: '' };
+const waiting = () => (S.votes ? '' : ' disabled'); // a vote sent before yours have arrived would wipe the other half of it
 const myVote = (id, from = S.live) => from.find((v) => v.pred === id && v.by === S.user.uid) || NO_VOTE;
 function row(p, kind) {
   const mine = p.by === S.user.uid, at = Date.now(), r = ratingOf(S.ratings, p), t = tally(S.live, p.id, 'agree');
@@ -196,7 +204,7 @@ function row(p, kind) {
   const body = `<span class="who"><span>${esc(nameOf(p.by))}${kind === 'open' ? ` · ${CATS[catOf(p)]}` : ''}</span><span>${right}</span></span>${esc(p.text)}`
     + (mine && r?.tip && now() === 'writing' ? `<span class="tip">Claude: ${esc(r.tip)}</span>` : '');
   const tap = mine || truthOpen(S.group, at, kind);
-  const pick = (v, label) => `<button data-act="agree" data-id="${esc(p.id)}" data-v="${v}" aria-pressed="${myVote(p.id).agree === v}">${label}${t[v] ? ` <b>${t[v]}</b>` : ''}</button>`;
+  const pick = (v, label) => `<button data-act="agree" data-id="${esc(p.id)}" data-v="${v}" aria-pressed="${myVote(p.id).agree === v}"${waiting()}>${label}${t[v] ? ` <b>${t[v]}</b>` : ''}</button>`;
   const votes = kind !== 'open' ? '' : !mine && agreeOpen(S.group, at) ? `<div class="votes">${pick('yes', 'Agree')}${pick('no', 'No way')}</div>`
     : t.yes + t.no ? `<div class="votes">${said(t, 'agree', 'no way')}</div>` : '';
   return `<div class="row">${tap ? `<button class="say" data-act="edit" data-kind="${kind}" data-id="${esc(p.id)}">${body}</button>` : `<div class="say">${body}</div>`}${votes}</div>`;
@@ -371,7 +379,7 @@ function editSheet(kind, id, typed) {
   const mine = p.by === S.user.uid, canText = mine && now() === 'writing', canJudge = truthOpen(S.group, Date.now(), kind);
   if (!canText && !canJudge) { toast(kind === 'sealed' ? `Sealed until ${dayLabel(S.group.revealAt)}.` : `Writing closed ${lastDayLabel(S.group.lockAt)}.`); return; }
   const my = myVote(id).truth, t = said(tally(S.live, id, 'truth'), 'yes', 'no');
-  const pick = (r, label) => `<button type="button" class="btn" data-act="judge" data-kind="${kind}" data-id="${esc(id)}" data-r="${r}" aria-pressed="${my === r}">${label}</button>`;
+  const pick = (r, label) => `<button type="button" class="btn" data-act="judge" data-kind="${kind}" data-id="${esc(id)}" data-r="${r}" aria-pressed="${my === r}"${waiting()}>${label}</button>`;
   sheet(`<form data-form="edit" data-kind="${kind}" data-id="${esc(id)}">
     ${kind === 'sealed' ? `<h2>About ${esc(nameOf(p.about))}</h2>` : ''}
     ${canText ? `<textarea name="text" rows="4" maxlength="500" aria-label="Prediction">${esc(typed ?? p.text)}</textarea>` : `<p>${esc(p.text)}</p>`}
@@ -466,7 +474,7 @@ const ACT = {
     const { kind, id, r } = b.dataset, p = S[kind].find((x) => x.id === id);
     const text = cleanText(b.form.elements.text?.value, 500);
     const reworded = p && text && text !== p.text; // in the same sheet
-    if (reworded) saveText(kind, id, text);
+    if (p && text) saveText(kind, id, text, b.form.elements.cat?.value);
     const my = reworded ? NO_VOTE : myVote(id); // your vote on the old words is no vote on the new ones
     // Once Agree has closed the server only takes the one it already has.
     const agree = agreeOpen(S.group, Date.now()) ? my.agree : myVote(id, S.votes).agree;
@@ -570,4 +578,4 @@ document.addEventListener('visibilitychange', () => {
 setTab('open');
 checkBuild();
 const slow = setTimeout(noStore, 12e3); // some networks drop the files without ever refusing them
-import('./store.js?v=2026-12-31.1').then((m) => { clearTimeout(slow); $('loading').innerHTML = '<div class="spin"></div>'; store = m; start(); }).catch((e) => { console.warn(e); noStore(); });
+import('./store.js?v=2026-12-31.2').then((m) => { clearTimeout(slow); $('loading').innerHTML = '<div class="spin"></div>'; store = m; start(); }).catch((e) => { console.warn(e); noStore(); });

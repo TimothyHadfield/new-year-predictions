@@ -1,6 +1,6 @@
 # New Year Predictions — progress
 
-_Last updated 2026-12-30. Read `direction.md` first (Tim's intent), then this._
+_Last updated 2026-12-31. Read `direction.md` first (Tim's intent), then this._
 
 ## START HERE
 - Live: https://timothyhadfield.github.io/new-year-predictions/ (build = `js/version.js`). Firebase console: https://console.firebase.google.com/project/family-predictions-th
@@ -38,6 +38,12 @@ _Last updated 2026-12-30. Read `direction.md` first (Tim's intent), then this._
 - **Spinner forever when Google's Firebase files can't load:** `store.js` is now loaded by `import()` at the bottom of `app.js`, so the page runs without it: "Couldn't load. Check your connection." + Try again + the public list (also after 12 s when the files just hang).
 - **Back** closes the open panel, the signed-out public list, or "Join or start another", instead of leaving (`LAYERS`, `opened()`). One history entry per layer; closing with a button leaves its entry and Back skips it. Tabs are not layers. A new panel or screen only needs a line in `LAYERS` and `opened()`.
 - `node tests/entry.mjs` (no emulator, both engines): 30/30; 5 failures on the old page. Two-person test 239/239 again.
+
+## Fixed 2026-12-31 (from the code review; no rules change, no data touched)
+- **New groups made from Jan 1 on close at the end of the last day the header names** (`lockFor` rounds up to Utah midnight). Existing groups keep their frozen dates.
+- **A vote older than the prediction's last edit doesn't count** (`liveVotes`; the page works from `S.live`, never `S.votes` directly). The rules force `updatedAt` on every edit, so a category-only edit looks like a rewrite. It keeps its votes only when a rating of the same words is older than the votes; an unrated one loses them and people vote again. Edits from before `EDITS_COUNT_FROM` (the go-live hour) drop nothing. Ratings never touch the prediction. Save with nothing changed sends nothing.
+- **Votes can't be tapped until yours have loaded** (`S.votes` is null till then); a category changed in the same sheet as Yes / No is saved; a page left open redraws at each date (`nextChangeAt`).
+- After Agree closes (Jan 15) the server only accepts the Agree it already has, so a came-true vote then brings a dropped Agree back. Agree carries no points.
 
 ## NOT verified
 - Back on a real iPhone (edge swipe), and the Google button with a real sign-in finished after a cancelled one.

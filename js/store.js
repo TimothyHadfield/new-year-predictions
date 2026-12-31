@@ -9,7 +9,7 @@ import {
   getDoc, getDocFromServer, setDoc, updateDoc, writeBatch, serverTimestamp, Timestamp, arrayUnion, increment,
   waitForPendingWrites, terminate, clearIndexedDbPersistence,
 } from 'https://www.gstatic.com/firebasejs/12.16.0/firebase-firestore.js';
-import { newCode, yearFor, lockFor, revealFor } from './logic.js?v=2026-12-31.1';
+import { newCode, yearFor, lockFor, revealFor } from './logic.js?v=2026-12-31.2';
 
 const EMU = ['localhost', '127.0.0.1'].includes(location.hostname) && new URLSearchParams(location.search).has('emu');
 const app = initializeApp({
@@ -133,7 +133,11 @@ export function watchGroup(uid, code, on, fail) {
     return { uid: d.id, ...x, joinedAt: ms(x.joinedAt) };
   }).sort((a, b) => a.joinedAt - b.joinedAt)), fail));
   stops.push(onSnapshot(col('open'), (s) => on('open', s.docs.map(pred)), fail));
-  for (const n of ['votes', 'ratings']) stops.push(onSnapshot(col(n), (s) => on(n, s.docs.map(stamped)), fail));
+  stops.push(onSnapshot(col('votes'), { includeMetadataChanges: true }, (s) => {
+    if (s.empty && s.metadata.fromCache) return; // offline and never loaded: not the same as no votes
+    on('votes', s.docs.map(stamped));
+  }, fail));
+  stops.push(onSnapshot(col('ratings'), (s) => on('ratings', s.docs.map(stamped)), fail));
   return {
     stop() { stopped = true; clearTimeout(timer); stops.forEach((f) => f()); if (stopSealed) stopSealed(); },
     recheck() { if (revealAt < Infinity) sealed(); }, // a sleeping phone's timers don't run

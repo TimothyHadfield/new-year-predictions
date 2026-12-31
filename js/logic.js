@@ -169,6 +169,8 @@ export const STARTERS = {
 export const RATER = '86qpzT7UptUxVbZ7WaLRtuabRti2';
 export const agreeOpen = (g, now) => now < g.lockAt + 7 * DAY;
 export const truthOpen = (g, now, kind) => (kind === 'sealed' ? now >= g.revealAt : now >= Date.UTC(g.year, 0, 1, 7));
+// The next moment one of these (or writing, or the sealed ones) opens or closes; Infinity after the last.
+export const nextChangeAt = (g, now) => Math.min(...[Date.UTC(g.year, 0, 1, 7), g.lockAt, g.lockAt + 7 * DAY, g.revealAt].filter((t) => t > now));
 // "Gas gets more expensive": more by how much? Any number settles it.
 const FUZZY = /(?<![\w])(?:more|less|better|worse|bigger|smaller|higher|lower|closer|improves?|increases?|decreases?|a lot|lots|huge|crazy|popular|good|great|bad|amazing|interesting|happier|healthier|changes?)(?![\w])/i;
 export const vague = (text) => !/\d/.test(text) && FUZZY.test(text);
