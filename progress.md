@@ -44,8 +44,10 @@ _Last updated 2026-12-31. Read `direction.md` first (Tim's intent), then this._
 - **A vote older than the prediction's last edit doesn't count** (`liveVotes`; the page works from `S.live`, never `S.votes` directly). The rules force `updatedAt` on every edit, so a category-only edit looks like a rewrite. It keeps its votes only when a rating of the same words is older than the votes; an unrated one loses them and people vote again. Edits from before `EDITS_COUNT_FROM` (the go-live hour) drop nothing. Ratings never touch the prediction. Save with nothing changed sends nothing.
 - **Votes can't be tapped until yours have loaded** (`S.votes` is null till then); a category changed in the same sheet as Yes / No is saved; a page left open redraws at each date (`nextChangeAt`).
 - After Agree closes (Jan 15) the server only accepts the Agree it already has, so a came-true vote then brings a dropped Agree back. Agree carries no points.
+- Checked 2026-12-31 (emulators or a stand-in store, never live groups): `node tests/votes.mjs` 54/54 at 393 px (Safari's engine) and 1440 px (Chrome), and every one of the five findings fails it or the unit test on the old code; `tests/entry.mjs` 30/30; two-person test 241/241, three runs of four. The other run stopped on a tap that opened nothing (deleting a pasted one, on the phone); not explained. The old code also failed one run, at another step ("a refused edit comes back").
 
 ## NOT verified
+- The 2026-12-31 fixes inside a real group on the live site (no live group was opened, and none was made in January yet).
 - Back on a real iPhone (edge swipe), and the Google button with a real sign-in finished after a cancelled one.
 - Sealing on the real server (emulator only: the live test group has one person). Google sign-in, the share menu and a real iPhone. All browser checks used Safari's engine at 393 and 320 px and Chrome at 1440 px, against the emulators.
 - Two people sealing about each other in the same second on the real server (the emulator refuses one; the app gives the words back).
