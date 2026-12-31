@@ -1,6 +1,6 @@
 // Pure logic: no DOM, no Firebase. Tested by tests/logic.test.mjs.
 const TZ = 'America/Denver'; // dates are fixed Utah midnights (07:00 UTC in winter), shown the same to everyone
-const DAY = 86400000;
+const DAY = 86400000, HOUR = 3600000;
 
 export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -10,9 +10,12 @@ export function yearFor(now) {
   return d.getFullYear() + (d.getMonth() >= 9 ? 1 : 0);
 }
 export const revealFor = (year) => Date.UTC(year, 11, 31, 7);
-// Writing closes at the end of Jan 7; a group started later still gets a week.
+const utahHour = new Intl.DateTimeFormat('en-US', { timeZone: TZ, hour: 'numeric', hourCycle: 'h23' });
+// Writing closes at the end of Jan 7; a group started later gets a week, to the end of that day in Utah.
 export function lockFor(now, year) {
-  return Math.min(Math.max(Date.UTC(year, 0, 8, 7), now + 7 * DAY), revealFor(year));
+  let end = Math.ceil((now + 7 * DAY) / HOUR) * HOUR;
+  while (+utahHour.format(end) !== 0) end += HOUR;
+  return Math.min(Math.max(Date.UTC(year, 0, 8, 7), end), revealFor(year));
 }
 export const dayLabel = (ms) => new Intl.DateTimeFormat('en-US', { timeZone: TZ, month: 'short', day: 'numeric' }).format(ms);
 export const lastDayLabel = (lockMs) => dayLabel(lockMs - 1);
@@ -92,6 +95,18 @@ export function parseList(raw) {
 }
 
 /* ---- votes, points, recap ---- */
+// A vote is about the words it was cast on: one older than the prediction's last edit doesn't count.
+// The rules stamp updatedAt on every edit, a category change included, so the stamp alone can't tell a rewrite.
+// Two things keep good votes: a rating of the same words proves they stood since it was made, and edits from
+// before this check went live drop nothing.
+export const EDITS_COUNT_FROM = Date.UTC(2026, 11, 31, 12);
+export function liveVotes(votes, preds, ratings) {
+  const since = new Map(preds.map((p) => {
+    const edited = p.updatedAt >= EDITS_COUNT_FROM ? p.updatedAt : 0;
+    return [p.id, Math.min(edited, ratingOf(ratings, p)?.updatedAt || edited)];
+  }));
+  return votes.filter((v) => !v.updatedAt || v.updatedAt >= (since.get(v.pred) || 0)); // no stamp: still being sent
+}
 export function tally(votes, id, field) {
   const v = votes.filter((x) => x.pred === id && x[field]);
   return { yes: v.filter((x) => x[field] === 'yes').length, no: v.filter((x) => x[field] === 'no').length };

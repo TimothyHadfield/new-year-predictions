@@ -7,7 +7,18 @@ assert.equal(L.yearFor(new Date(2027, 0, 2).getTime()), 2027);
 const lock = L.lockFor(DEC26, 2027), open = L.revealFor(2027);
 assert.equal(L.lastDayLabel(lock), 'Jan 7');
 assert.equal(L.dayLabel(open), 'Dec 31');
-assert.equal(L.lockFor(Date.UTC(2027, 2, 1), 2027), Date.UTC(2027, 2, 8), 'late group still gets a week');
+// A late group gets a week, to the end of the day the header names (Utah time: 07:00 UTC in winter, 06:00 in summer).
+for (const [made, closes, says] of [
+  [Date.UTC(2027, 0, 1, 7, 30), Date.UTC(2027, 0, 9, 7), 'Jan 8'], // Jan 1, 12:30 AM
+  [Date.UTC(2027, 0, 2, 16), Date.UTC(2027, 0, 10, 7), 'Jan 9'], // Jan 2, 9 AM
+  [Date.UTC(2027, 0, 5, 19), Date.UTC(2027, 0, 13, 7), 'Jan 12'],
+  [Date.UTC(2027, 0, 5, 7), Date.UTC(2027, 0, 12, 7), 'Jan 11'], // exactly midnight: seven whole days
+  [Date.UTC(2027, 2, 9, 16), Date.UTC(2027, 2, 17, 6), 'Mar 16'], // across the clock change
+]) {
+  assert.equal(new Date(L.lockFor(made, 2027)).toISOString(), new Date(closes).toISOString(), `made ${new Date(made).toISOString()}`);
+  assert.equal(L.lastDayLabel(L.lockFor(made, 2027)), says);
+}
+assert.equal(L.lockFor(Date.UTC(2027, 0, 1, 6, 59), 2027), lock, 'a group made before New Year keeps Jan 7');
 assert.ok(L.lockFor(Date.UTC(2027, 11, 30), 2027) <= open, 'never closes after it opens');
 const g = { lockAt: lock, revealAt: open };
 assert.deepEqual([lock - 1, lock, open - 1, open].map((t) => L.phase(g, t)), ['writing', 'closed', 'closed', 'opened']);
@@ -53,6 +64,28 @@ const rate = (id, pct, text = 't' + id) => ({ id, pct, text, tip: '' });
 const preds = [P('1', 'a', { cat: 'tech' }), P('2', 'b'), P('3', 'a', { cat: 'family' })];
 assert.deepEqual(L.standings(preds, votes, [rate('1', 10), rate('3', 80)]).get('a'), { right: 1, judged: 2, points: 90 });
 assert.equal(L.standings(preds, votes, [rate('1', 10, 'old words')]).get('a').points, 50, 'an edited prediction loses its rating');
+/* a vote older than the last edit doesn't count (stamps are ms, as store.js hands them over) */
+{
+  const jan = (d) => Date.UTC(2027, 0, d, 19), p = (at, more) => P('1', 'a', { createdAt: jan(1), updatedAt: at, ...more });
+  const cast = (at) => ['b', 'c'].map((by) => ({ id: `1_${by}`, ...V('1', by, 'yes', 'yes'), updatedAt: at }));
+  const res = (at, pred, ratings = []) => L.outcome(L.liveVotes(cast(at), [pred], ratings), '1');
+  const rated = (at, text = 't1') => [{ ...rate('1', 60, text), updatedAt: at }];
+  assert.equal(res(jan(2), p(jan(3))), '', 'votes from before the rewrite');
+  assert.equal(res(jan(4), p(jan(3))), 'yes', 'votes from after it');
+  assert.equal(res(jan(3), p(jan(3))), 'yes', 'the same moment');
+  assert.equal(res(null, p(jan(3))), 'yes', 'still being sent');
+  assert.equal(res(jan(2), p(jan(1))), 'yes', 'never edited');
+  const stale = L.liveVotes(cast(jan(2)), [p(jan(3))], []);
+  assert.deepEqual(L.tally(stale, '1', 'agree'), { yes: 0, no: 0 });
+  assert.equal(L.standings([p(jan(3))], stale, []).size && L.standings([p(jan(3))], stale, []).get('a').points, 0, 'no points for a rewrite');
+  // only the category changed: a rating of the same words shows it wasn't a rewrite
+  assert.equal(res(jan(2), p(jan(3)), rated(jan(1))), 'yes', 'rated before the votes, same words');
+  assert.equal(res(jan(2), p(jan(3)), rated(jan(1), 'old words')), '', 'rated, then rewritten');
+  assert.equal(res(jan(2), p(jan(3)), rated(jan(4))), '', 'rated only after the rewrite');
+  assert.equal(res(jan(2), p(jan(1)), rated(jan(4))), 'yes', 'rating it later drops nothing');
+  // groups that already exist: an edit made before this went live drops nothing
+  assert.equal(res(Date.UTC(2026, 11, 27), p(Date.UTC(2026, 11, 29))), 'yes');
+}
 const rc = L.recap(preds, [P('9', 'b', { about: 'a' })], [...votes, V('9', 'a', 'yes')], [rate('1', 10), rate('3', 80)]);
 assert.deepEqual([rc.bold.id, rc.miss.id, rc.knows], ['1', '3', { who: ['b'], count: 1 }]);
 assert.deepEqual(L.recap([], [], [], []), { bold: undefined, miss: undefined, knows: null });

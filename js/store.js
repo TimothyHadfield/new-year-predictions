@@ -9,7 +9,7 @@ import {
   getDoc, getDocFromServer, setDoc, updateDoc, writeBatch, serverTimestamp, Timestamp, arrayUnion, increment,
   waitForPendingWrites, terminate, clearIndexedDbPersistence,
 } from 'https://www.gstatic.com/firebasejs/12.16.0/firebase-firestore.js';
-import { newCode, yearFor, lockFor, revealFor } from './logic.js?v=2026-12-30.1';
+import { newCode, yearFor, lockFor, revealFor } from './logic.js?v=2026-12-31.1';
 
 const EMU = ['localhost', '127.0.0.1'].includes(location.hostname) && new URLSearchParams(location.search).has('emu');
 const app = initializeApp({
@@ -95,7 +95,8 @@ export async function joinGroup(uid, code, myName) {
 
 /* ---- one group, live ---- */
 const ms = (t) => (t ? t.toMillis() : Date.now());
-const pred = (d) => { const x = d.data({ serverTimestamps: 'estimate' }); return { id: d.id, ...x, createdAt: ms(x.createdAt) }; };
+const pred = (d) => { const x = d.data({ serverTimestamps: 'estimate' }); return { id: d.id, ...x, createdAt: ms(x.createdAt), updatedAt: x.updatedAt?.toMillis() || 0 }; };
+const stamped = (d) => { const x = d.data(); return { id: d.id, ...x, updatedAt: x.updatedAt?.toMillis() || null }; }; // null = still being sent
 
 // on(part, value) with part = group | members | open | sealed | votes | ratings. Returns { stop, recheck }.
 export function watchGroup(uid, code, on, fail) {
@@ -132,7 +133,7 @@ export function watchGroup(uid, code, on, fail) {
     return { uid: d.id, ...x, joinedAt: ms(x.joinedAt) };
   }).sort((a, b) => a.joinedAt - b.joinedAt)), fail));
   stops.push(onSnapshot(col('open'), (s) => on('open', s.docs.map(pred)), fail));
-  for (const n of ['votes', 'ratings']) stops.push(onSnapshot(col(n), (s) => on(n, s.docs.map((d) => ({ id: d.id, ...d.data() }))), fail));
+  for (const n of ['votes', 'ratings']) stops.push(onSnapshot(col(n), (s) => on(n, s.docs.map(stamped)), fail));
   return {
     stop() { stopped = true; clearTimeout(timer); stops.forEach((f) => f()); if (stopSealed) stopSealed(); },
     recheck() { if (revealAt < Infinity) sealed(); }, // a sleeping phone's timers don't run

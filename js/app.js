@@ -1,9 +1,9 @@
 // Screens and events. Lists re-render; the writing boxes never do (so the keyboard and typed text stay put).
-import { BUILD } from './version.js?v=2026-12-30.1';
+import { BUILD } from './version.js?v=2026-12-31.1';
 import {
-  esc, cleanCode, cleanText, phase, dayLabel, lastDayLabel, daysLeft, groupByAbout, CATS, catOf, guessCat, parseList, tally, outcome, ratingOf, standings, recap, arrange,
+  esc, cleanCode, cleanText, phase, dayLabel, lastDayLabel, daysLeft, groupByAbout, CATS, catOf, guessCat, parseList, liveVotes, tally, outcome, ratingOf, standings, recap, arrange,
   STARTERS, RATER, agreeOpen, truthOpen, vague,
-} from './logic.js?v=2026-12-30.1';
+} from './logic.js?v=2026-12-31.1';
 
 const $ = (id) => document.getElementById(id);
 let store; // js/store.js, loaded at the bottom: if Google's files can't load, this page still runs and says so
@@ -11,7 +11,7 @@ const ls = {
   get(k) { try { return localStorage.getItem('nyp:v1:' + k) || ''; } catch { return ''; } },
   set(k, v) { try { v ? localStorage.setItem('nyp:v1:' + k, v) : localStorage.removeItem('nyp:v1:' + k); } catch { /* storage blocked */ } },
 };
-const NONE = { group: null, members: null, open: null, sealed: null, votes: [], ratings: [] };
+const NONE = { group: null, members: null, open: null, sealed: null, votes: [], ratings: [], live: [] }; // live = the votes that still count
 const S = { user: null, leaving: false, guest: false, denied: new Set(), codes: null, code: '', starting: false, tab: 'open', about: '', catPicked: false, pub: null, pubCat: '', ...NONE };
 let stopGroups = null, watching = null;
 const SCREENS = ['loading', 'welcome', 'guest', 'start', 'group'];
@@ -167,6 +167,7 @@ function enter(code) {
     if (S.code !== code) return;
     if (part === 'members' && value.find((m) => m.uid === S.user.uid)?.removed) { drop(code); return; }
     S[part] = value;
+    S.live = liveVotes(S.votes, [...(S.open || []), ...(S.sealed || [])], S.ratings);
     if (part === 'group') ls.set('name:' + code, value.name);
     show();
   }, (e) => {
@@ -187,10 +188,11 @@ function setTab(tab) {
 
 const RESULT = { yes: '<span class="yes">Came true</span>', no: '<span class="no">Didn’t</span>', '': '' };
 const said = (t, yes, no) => [t.yes && `${t.yes} ${yes}`, t.no && `${t.no} ${no}`].filter(Boolean).join(' · ');
-const myVote = (id) => S.votes.find((v) => v.pred === id && v.by === S.user.uid) || { agree: '', truth: '' };
+const NO_VOTE = { agree: '', truth: '' };
+const myVote = (id, from = S.live) => from.find((v) => v.pred === id && v.by === S.user.uid) || NO_VOTE;
 function row(p, kind) {
-  const mine = p.by === S.user.uid, at = Date.now(), r = ratingOf(S.ratings, p), t = tally(S.votes, p.id, 'agree');
-  const right = [r && `<span>${r.pct}% likely</span>`, RESULT[outcome(S.votes, p.id)]].filter(Boolean).join(' · ');
+  const mine = p.by === S.user.uid, at = Date.now(), r = ratingOf(S.ratings, p), t = tally(S.live, p.id, 'agree');
+  const right = [r && `<span>${r.pct}% likely</span>`, RESULT[outcome(S.live, p.id)]].filter(Boolean).join(' · ');
   const body = `<span class="who"><span>${esc(nameOf(p.by))}${kind === 'open' ? ` · ${CATS[catOf(p)]}` : ''}</span><span>${right}</span></span>${esc(p.text)}`
     + (mine && r?.tip && now() === 'writing' ? `<span class="tip">Claude: ${esc(r.tip)}</span>` : '');
   const tap = mine || truthOpen(S.group, at, kind);
@@ -254,9 +256,9 @@ function render() {
     fill('sealedList', groupByAbout(S.sealed, S.members).map((x) => `<h3>${esc(nameOf(x.uid))}</h3>${x.items.map((p) => row(p, 'sealed')).join('')}`).join('')
       || `<p class="empty">${ph === 'writing' && !list.length ? 'Share the invite link first. Then you can write about them.' : ph === 'opened' ? 'Nobody wrote any.' : 'You haven’t written any yet.'}</p>`);
   }
-  const open = S.open || [], sealed = ph === 'opened' ? S.sealed || [] : [], got = standings([...open, ...sealed], S.votes, S.ratings);
+  const open = S.open || [], sealed = ph === 'opened' ? S.sealed || [] : [], got = standings([...open, ...sealed], S.live, S.ratings);
   const pts = (m) => got.get(m.uid)?.points || 0;
-  fill('peopleList', (ph === 'opened' ? recapRows(recap(open, sealed, S.votes, S.ratings)) : '') + active().sort((a, b) => (a.uid === RATER) - (b.uid === RATER) || pts(b) - pts(a)).map((m) => {
+  fill('peopleList', (ph === 'opened' ? recapRows(recap(open, sealed, S.live, S.ratings)) : '') + active().sort((a, b) => (a.uid === RATER) - (b.uid === RATER) || pts(b) - pts(a)).map((m) => {
     const n = open.filter((p) => p.by === m.uid).length, s = got.get(m.uid);
     return `<div class="row person"><span>${esc(m.name)}${m.uid === S.user.uid ? ' (you)' : ''}<small>${m.uid === RATER ? 'Rates the general ones' : `${n} general · ${m.sealed} sealed`}</small></span>`
       + (s?.judged ? `<span class="pts"><b>${s.points}</b><small>${s.right}/${s.judged} right</small></span>` : '')
@@ -351,9 +353,10 @@ for (const kind of ['open', 'sealed']) {
 }
 const failed = (e) => { console.warn(e); toast('Not saved. Try again.'); };
 
-// A refused edit comes back with the typed words.
+// A refused edit comes back with the typed words. Nothing changed = nothing sent: an edit drops the votes cast before it.
 function saveText(kind, id, text, cat) {
-  const { code } = S, { uid } = S.user;
+  const { code } = S, { uid } = S.user, p = S[kind]?.find((x) => x.id === id);
+  if (p && text === p.text && (!cat || cat === catOf(p))) return;
   store.change(code, kind, id, cat ? { text, cat } : { text }).catch((e) => {
     failed(e);
     if (S.user?.uid !== uid) return;
@@ -367,7 +370,7 @@ function editSheet(kind, id, typed) {
   if (!p) return;
   const mine = p.by === S.user.uid, canText = mine && now() === 'writing', canJudge = truthOpen(S.group, Date.now(), kind);
   if (!canText && !canJudge) { toast(kind === 'sealed' ? `Sealed until ${dayLabel(S.group.revealAt)}.` : `Writing closed ${lastDayLabel(S.group.lockAt)}.`); return; }
-  const my = myVote(id).truth, t = said(tally(S.votes, id, 'truth'), 'yes', 'no');
+  const my = myVote(id).truth, t = said(tally(S.live, id, 'truth'), 'yes', 'no');
   const pick = (r, label) => `<button type="button" class="btn" data-act="judge" data-kind="${kind}" data-id="${esc(id)}" data-r="${r}" aria-pressed="${my === r}">${label}</button>`;
   sheet(`<form data-form="edit" data-kind="${kind}" data-id="${esc(id)}">
     ${kind === 'sealed' ? `<h2>About ${esc(nameOf(p.about))}</h2>` : ''}
@@ -462,9 +465,12 @@ const ACT = {
   judge: (b) => {
     const { kind, id, r } = b.dataset, p = S[kind].find((x) => x.id === id);
     const text = cleanText(b.form.elements.text?.value, 500);
-    if (p && text && text !== p.text) saveText(kind, id, text); // words changed in the same sheet
-    const my = myVote(id);
-    if (p) store.vote(S.user.uid, S.code, id, my.agree, my.truth === r ? '' : r).catch(failed);
+    const reworded = p && text && text !== p.text; // in the same sheet
+    if (reworded) saveText(kind, id, text);
+    const my = reworded ? NO_VOTE : myVote(id); // your vote on the old words is no vote on the new ones
+    // Once Agree has closed the server only takes the one it already has.
+    const agree = agreeOpen(S.group, Date.now()) ? my.agree : myVote(id, S.votes).agree;
+    if (p) store.vote(S.user.uid, S.code, id, agree, my.truth === r ? '' : r).catch(failed);
     closeSheet();
   },
   delete: (b) => {
@@ -564,4 +570,4 @@ document.addEventListener('visibilitychange', () => {
 setTab('open');
 checkBuild();
 const slow = setTimeout(noStore, 12e3); // some networks drop the files without ever refusing them
-import('./store.js?v=2026-12-30.1').then((m) => { clearTimeout(slow); $('loading').innerHTML = '<div class="spin"></div>'; store = m; start(); }).catch((e) => { console.warn(e); noStore(); });
+import('./store.js?v=2026-12-31.1').then((m) => { clearTimeout(slow); $('loading').innerHTML = '<div class="spin"></div>'; store = m; start(); }).catch((e) => { console.warn(e); noStore(); });
